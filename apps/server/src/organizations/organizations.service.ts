@@ -944,13 +944,6 @@ export class OrganizationsService {
     }
 
     const normalizedEmail = email.toLowerCase().trim();
-    await this.rateLimit.checkInviteMail({
-      email: normalizedEmail,
-      organizationId,
-      userId: inviter.id,
-      organizationCreatedAt: (organization as { createdAt?: Date }).createdAt
-    });
-
     const existingUser = await this.prisma.user.findUnique({
       where: accountEmail(normalizedEmail)
     });
@@ -969,6 +962,13 @@ export class OrganizationsService {
         throw new BadRequestException('User is already a member of this organization');
       }
     }
+
+    await this.rateLimit.checkInviteMail({
+      email: normalizedEmail,
+      organizationId,
+      userId: inviter.id,
+      organizationCreatedAt: (organization as { createdAt?: Date }).createdAt
+    });
 
     // Always go through the invitation flow, even when the user already exists.
     // Direct-add bypasses the recipient's consent, which is the moral equivalent
@@ -1091,24 +1091,24 @@ export class OrganizationsService {
     });
     if (!organization) throw new NotFoundException('Organization not found');
 
-    await this.rateLimit.checkInviteMail({
-      email: normalizedEmail,
-      organizationId,
-      userId: inviter.id,
-      organizationCreatedAt: (organization as { createdAt?: Date }).createdAt
-    });
-
     // One pending invitation per org+email (DB unique). Re-inviting to the
     // same project refreshes the token/expiry; a pending invite for a
     // different target must be resolved first so we don't silently clobber it.
     const existing = await this.prisma.organizationInvitation.findUnique({
       where: { organizationId_email: { organizationId, email: normalizedEmail } }
     });
-    if (existing && existing.projectId !== projectId) {
+    if (existing && existing.projectId !== projectId && existing.expiresAt > new Date()) {
       throw new BadRequestException(
         'An invitation for this email is already pending in this organization'
       );
     }
+
+    await this.rateLimit.checkInviteMail({
+      email: normalizedEmail,
+      organizationId,
+      userId: inviter.id,
+      organizationCreatedAt: (organization as { createdAt?: Date }).createdAt
+    });
 
     const token = randomBytes(32).toString('hex');
     const tokenHash = this.hashToken(token);

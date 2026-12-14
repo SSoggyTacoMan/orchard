@@ -56,7 +56,8 @@ function setup(
     members: [] as any[],
     projectMembers: [] as any[],
     audit: [] as string[],
-    mails: 0
+    mails: 0,
+    charges: 0
   };
   const inviter = { id: 'admin1', email: 'admin@example.com', username: 'admin' };
 
@@ -176,6 +177,7 @@ function setup(
   const rateLimit = {
     checkRateLimit: async () => undefined,
     checkInviteMail: async () => {
+      state.charges += 1;
       if (opts.rateLimited) throw new Error('rate limited');
     }
   };
@@ -479,4 +481,53 @@ test('resending an invitation email is throttled', async () => {
   });
   await assert.rejects(service.resendInvitation('inv1', 'clerk'), /rate limited/);
   assert.equal(state.mails, 0);
+});
+
+const guestInvite = {
+  organizationId: 'org1',
+  projectId: 'p2',
+  projectName: 'P',
+  projectRoleId: 'r1',
+  projectRoleName: 'member',
+  email: 'new@example.com',
+  inviter: { id: 'admin1', email: 'a@example.com' }
+};
+
+test('a pending invite for another project refuses without spending the invite budget', async () => {
+  const { service, state } = setup({
+    email: true,
+    orgRole: 'admin',
+    invitation: invitationRow('old', { role: 'guest', projectId: 'p1' })
+  });
+  await assert.rejects(service.createProjectGuestInvitation(guestInvite), /already pending/);
+  assert.equal(state.charges, 0);
+  assert.equal(state.mails, 0);
+});
+
+test('an expired invite for another project does not block a new one', async () => {
+  const { service, state } = setup({
+    email: true,
+    orgRole: 'admin',
+    invitation: invitationRow('old', {
+      role: 'guest',
+      projectId: 'p1',
+      expiresAt: new Date(Date.now() - 86_400_000)
+    })
+  });
+  const result: any = await service.createProjectGuestInvitation(guestInvite);
+  assert.equal(result.delivery, 'email');
+  assert.equal(state.invitation!.projectId, 'p2');
+  assert.equal(state.charges, 1);
+});
+
+test('inviting an existing org member refuses without spending the invite budget', async () => {
+  const { service, state } = setup({
+    accounts: [{ id: 'u2', email: 'new@example.com' }]
+  });
+  (service as any).prisma.organizationMember.findUnique = async () => ({ userId: 'u2' });
+  await assert.rejects(
+    service.inviteMemberToOrganization('org1', 'new@example.com', 'member' as any, 'clerk'),
+    /already a member/
+  );
+  assert.equal(state.charges, 0);
 });
