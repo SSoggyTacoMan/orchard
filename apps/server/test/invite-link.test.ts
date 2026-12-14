@@ -44,6 +44,8 @@ function setup(
     email?: boolean;
     mailFails?: boolean;
     invitation?: Invitation | null;
+    invitations?: Invitation[];
+    member?: { id: string; userId: string; role: string } | null;
     accounts?: any[];
     orgRole?: 'owner' | 'admin' | 'member' | null;
     ssoBlocked?: boolean;
@@ -51,7 +53,11 @@ function setup(
   } = {}
 ) {
   const state = {
-    invitation: opts.invitation ?? null,
+    rows: [...(opts.invitations ?? (opts.invitation ? [opts.invitation] : []))],
+    get invitation(): Invitation | null {
+      return this.rows[this.rows.length - 1] ?? null;
+    },
+    member: opts.member ?? null,
     accounts: [...(opts.accounts ?? [])],
     members: [] as any[],
     projectMembers: [] as any[],
@@ -61,12 +67,12 @@ function setup(
   };
   const inviter = { id: 'admin1', email: 'admin@example.com', username: 'admin' };
 
+  const matches = (row: Invitation, where: any) =>
+    Object.entries(where).every(([key, value]) => (row as any)[key] === value);
   const invitationDelegate = {
     findUnique: async ({ where }: any) => {
-      const row = state.invitation;
+      const row = state.rows.find((r) => matches(r, where));
       if (!row) return null;
-      if (where.tokenHash && where.tokenHash !== row.tokenHash) return null;
-      if (where.id && where.id !== row.id) return null;
       return {
         ...row,
         organization: { id: 'org1', name: 'Org', slug: 'org' },
@@ -74,29 +80,28 @@ function setup(
       };
     },
     deleteMany: async ({ where }: any) => {
-      const row = state.invitation;
-      if (!row) return { count: 0 };
-      if (where.tokenHash && where.tokenHash !== row.tokenHash) return { count: 0 };
-      if (where.email && where.email !== row.email) return { count: 0 };
-      state.invitation = null;
-      return { count: 1 };
+      const before = state.rows.length;
+      state.rows = state.rows.filter((r) => !matches(r, where));
+      return { count: before - state.rows.length };
     },
     create: async ({ data }: any) => {
-      state.invitation = { ...invitationRow('x'), ...data };
+      const row = { ...invitationRow('x'), id: `inv${state.rows.length + 1}`, ...data };
+      state.rows.push(row);
       return {
-        ...state.invitation,
+        ...row,
         organization: { id: 'org1', name: 'Org' },
         inviter
       };
     },
-    update: async ({ data }: any) => {
-      state.invitation = { ...state.invitation!, ...data };
-      return state.invitation;
+    update: async ({ where, data }: any) => {
+      const index = state.rows.findIndex((r) => matches(r, where));
+      state.rows[index] = { ...state.rows[index], ...data };
+      return state.rows[index];
     },
-    delete: async () => {
-      state.invitation = null;
+    delete: async ({ where }: any) => {
+      state.rows = state.rows.filter((r) => !matches(r, where));
     },
-    findMany: async () => (state.invitation ? [{ ...state.invitation, inviter }] : [])
+    findMany: async () => state.rows.map((row) => ({ ...row, inviter }))
   };
 
   const prisma: any = {
@@ -126,7 +131,11 @@ function setup(
     organization: { findUnique: async () => ({ id: 'org1', name: 'Org' }) },
     organizationInvitation: invitationDelegate,
     organizationMember: {
-      findUnique: async () => null,
+      findUnique: async () => state.member,
+      update: async ({ data }: any) => {
+        state.member = { ...state.member!, ...data };
+        return state.member;
+      },
       create: async ({ data }: any) => {
         state.members.push(data);
         return data;
@@ -483,51 +492,101 @@ test('resending an invitation email is throttled', async () => {
   assert.equal(state.mails, 0);
 });
 
-const guestInvite = {
+const guestInvite = (projectId: string) => ({
   organizationId: 'org1',
-  projectId: 'p2',
+  projectId,
   projectName: 'P',
   projectRoleId: 'r1',
   projectRoleName: 'member',
   email: 'new@example.com',
   inviter: { id: 'admin1', email: 'a@example.com' }
-};
-
-test('a pending invite for another project refuses without spending the invite budget', async () => {
-  const { service, state } = setup({
-    email: true,
-    orgRole: 'admin',
-    invitation: invitationRow('old', { role: 'guest', projectId: 'p1' })
-  });
-  await assert.rejects(service.createProjectGuestInvitation(guestInvite), /already pending/);
-  assert.equal(state.charges, 0);
-  assert.equal(state.mails, 0);
 });
 
-test('an expired invite for another project does not block a new one', async () => {
-  const { service, state } = setup({
-    email: true,
-    orgRole: 'admin',
-    invitation: invitationRow('old', {
-      role: 'guest',
-      projectId: 'p1',
-      expiresAt: new Date(Date.now() - 86_400_000)
-    })
-  });
-  const result: any = await service.createProjectGuestInvitation(guestInvite);
-  assert.equal(result.delivery, 'email');
-  assert.equal(state.invitation!.projectId, 'p2');
-  assert.equal(state.charges, 1);
+test('one address can hold guest invites to several projects and an org invite at once', async () => {
+  const { service, state } = setup({ email: true, orgRole: 'admin' });
+  await service.createProjectGuestInvitation(guestInvite('p1'));
+  await service.createProjectGuestInvitation(guestInvite('p2'));
+  await service.inviteMemberToOrganization('org1', 'new@example.com', 'member' as any, 'clerk');
+
+  assert.deepEqual(
+    state.rows.map((r) => [r.projectId ?? null, r.role]),
+    [
+      ['p1', 'guest'],
+      ['p2', 'guest'],
+      [null, 'member']
+    ]
+  );
 });
 
-test('inviting an existing org member refuses without spending the invite budget', async () => {
+test('re-inviting the same target replaces only that invite', async () => {
+  const { service, state } = setup({ email: true, orgRole: 'admin' });
+  await service.createProjectGuestInvitation(guestInvite('p1'));
+  await service.inviteMemberToOrganization('org1', 'new@example.com', 'member' as any, 'clerk');
+  const firstP1 = state.rows[0].tokenHash;
+
+  await service.createProjectGuestInvitation(guestInvite('p1'));
+  await service.inviteMemberToOrganization('org1', 'new@example.com', 'admin' as any, 'clerk');
+
+  assert.equal(state.rows.length, 2);
+  const p1 = state.rows.find((r) => r.projectId === 'p1')!;
+  const org = state.rows.find((r) => !r.projectId)!;
+  assert.notEqual(p1.tokenHash, firstP1);
+  assert.equal(org.role, 'admin');
+});
+
+test('a refused invite still spends the invite budget', async () => {
   const { service, state } = setup({
-    accounts: [{ id: 'u2', email: 'new@example.com' }]
+    accounts: [{ id: 'u2', email: 'new@example.com' }],
+    member: { id: 'm2', userId: 'u2', role: 'member' }
   });
-  (service as any).prisma.organizationMember.findUnique = async () => ({ userId: 'u2' });
   await assert.rejects(
     service.inviteMemberToOrganization('org1', 'new@example.com', 'member' as any, 'clerk'),
     /already a member/
   );
-  assert.equal(state.charges, 0);
+  assert.equal(state.charges, 1);
+  assert.equal(state.rows.length, 0);
+});
+
+test('a guest can be invited to become a member', async () => {
+  const { service, state } = setup({
+    accounts: [{ id: 'u2', email: 'new@example.com' }],
+    member: { id: 'm2', userId: 'u2', role: 'guest' }
+  });
+  await service.inviteMemberToOrganization('org1', 'new@example.com', 'member' as any, 'clerk');
+  assert.equal(state.rows[0].role, 'member');
+});
+
+function asInvitee(built: ReturnType<typeof setup>) {
+  const account = { id: 'u2', email: 'new@example.com', username: 'new', emailVerified: true };
+  (built.service as any).usersService = { findOrCreateByClerkId: async () => account };
+  return built;
+}
+
+test('a guest accepting a member invite is upgraded and keeps their projects', async () => {
+  const built = asInvitee(
+    setup({
+      invitation: invitationRow('t', { role: 'member' }),
+      member: { id: 'm2', userId: 'u2', role: 'guest' }
+    })
+  );
+  built.state.projectMembers.push({ projectId: 'p1', userId: 'u2', roleId: 'r1' });
+
+  await built.service.acceptInvitationByToken('t', 'clerk');
+
+  assert.equal(built.state.member!.role, 'member');
+  assert.equal(built.state.rows.length, 0);
+  assert.equal(built.state.projectMembers.length, 1);
+  assert.ok(built.state.audit.includes('org.member.role_changed'));
+});
+
+test('accepting an invite never lowers an existing role', async () => {
+  const built = asInvitee(
+    setup({
+      invitation: invitationRow('t', { role: 'member' }),
+      member: { id: 'm2', userId: 'u2', role: 'admin' }
+    })
+  );
+  await assert.rejects(built.service.acceptInvitationByToken('t', 'clerk'), /not found/i);
+  assert.equal(built.state.member!.role, 'admin');
+  assert.equal(built.state.rows.length, 0);
 });

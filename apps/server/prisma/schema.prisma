@@ -464,7 +464,7 @@ model OrganizationInvitation {
   project      Project?     @relation(fields: [projectId], references: [id], onDelete: Cascade)
   projectRole  Role?        @relation(fields: [projectRoleId], references: [id], onDelete: Cascade)
 
-  @@unique([organizationId, email])
+  @@unique([organizationId, email, projectId])
   @@index([organizationId], map: "idx_organization_invitations_org")
   @@index([email], map: "idx_organization_invitations_email")
   @@index([token], map: "idx_organization_invitations_token")

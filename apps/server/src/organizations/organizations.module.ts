@@ -4,6 +4,7 @@ import { Module } from '@nestjs/common';
 import { OrganizationsController } from './organizations.controller';
 import { InvitationsController } from './invitations.controller';
 import { OrganizationsService } from './organizations.service';
+import { InvitationCleanupService } from './invitation-cleanup.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AuthModule } from '../auth/auth.module';
 import { UsersModule } from '../users/users.module';
@@ -27,7 +28,7 @@ import { KubernetesModule } from '../kubernetes/kubernetes.module';
     OrganizationsController,
     InvitationsController
   ],
-  providers: [OrganizationsService, StorageService],
+  providers: [OrganizationsService, StorageService, InvitationCleanupService],
   exports: [OrganizationsService, StorageService]
 })
 export class OrganizationsModule {}
