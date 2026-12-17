@@ -1,7 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { KubeClusterReader } from '../doctor/cluster-reader';
-import { checkIsolationPrereqs, type EnforcementLookup } from '../doctor/isolation-prereqs';
+import {
+  checkIsolationPrereqs,
+  tenantSecretsRoleName,
+  type EnforcementLookup
+} from '../doctor/isolation-prereqs';
 
 const IDENTITY_NAMESPACE = 'kube-system';
 
@@ -19,6 +23,7 @@ interface AccessCheck {
   resource: string;
   group?: string;
   subresource?: string;
+  name?: string;
 }
 
 const REQUIRED_ACCESS: AccessCheck[] = [
@@ -32,8 +37,7 @@ const REQUIRED_ACCESS: AccessCheck[] = [
   { verb: 'patch', resource: 'services' },
   { verb: 'create', resource: 'ingresses', group: 'networking.k8s.io' },
   { verb: 'patch', resource: 'ingresses', group: 'networking.k8s.io' },
-  { verb: 'create', resource: 'secrets' },
-  { verb: 'patch', resource: 'secrets' },
+  { verb: 'create', resource: 'rolebindings', group: 'rbac.authorization.k8s.io' },
   { verb: 'watch', resource: 'pods' },
   { verb: 'create', resource: 'pods', subresource: 'exec' }
 ];
@@ -43,9 +47,22 @@ const CNPG_ACCESS: AccessCheck[] = [
   { verb: 'patch', resource: 'clusters', group: CNPG_GROUP }
 ];
 
+export function requiredAccess(tenantSecretsRole: string = tenantSecretsRoleName()): AccessCheck[] {
+  return [
+    ...REQUIRED_ACCESS,
+    {
+      verb: 'bind',
+      resource: 'clusterroles',
+      group: 'rbac.authorization.k8s.io',
+      name: tenantSecretsRole
+    }
+  ];
+}
+
 export function describeAccess(check: AccessCheck): string {
   const resource = check.subresource ? `${check.resource}/${check.subresource}` : check.resource;
-  return `${check.verb} ${check.group ? `${resource}.${check.group}` : resource}`;
+  const qualified = check.group ? `${resource}.${check.group}` : resource;
+  return `${check.verb} ${qualified}${check.name ? ` ${check.name}` : ''}`;
 }
 
 export function describeProbeError(err: any): string {
@@ -90,7 +107,7 @@ export class ClusterProbeService {
   }
 
   async missingAccess(kc: k8s.KubeConfig): Promise<string[]> {
-    const checks = [...REQUIRED_ACCESS];
+    const checks = requiredAccess();
     const groups = await withTimeout(kc.makeApiClient(k8s.ApisApi).getAPIVersions());
     if ((groups.body.groups ?? []).some((g) => g.name === CNPG_GROUP)) checks.push(...CNPG_ACCESS);
     const authz = kc.makeApiClient(k8s.AuthorizationV1Api);
@@ -105,7 +122,8 @@ export class ClusterProbeService {
                 verb: check.verb,
                 resource: check.resource,
                 ...(check.group ? { group: check.group } : {}),
-                ...(check.subresource ? { subresource: check.subresource } : {})
+                ...(check.subresource ? { subresource: check.subresource } : {}),
+                ...(check.name ? { name: check.name } : {})
               }
             }
           });
