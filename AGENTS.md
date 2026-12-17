@@ -125,8 +125,9 @@ the rules that are easy to break. Paths are under `apps/server/src`.
 - **Per-cluster everything.** Pruners and sweeps take the shard's `clusterId` and only touch rows on
   that cluster (`ClusterScope`, `namespaceClusterSql`). Metrics and logs reads go through
   `.in(scope)` from `StoreScopeService.forNamespace`, never an unscoped reader. A new cluster-specific
-  knob is a `ClusterSettings` key in `cluster-registry.service.ts`; decide whether members inherit the
-  env value or it goes in `CLUSTER_LOCAL_SETTINGS`. A new org creation path sets `clusterId` from
+  knob is a `ClusterSettings` key in `cluster-settings.ts`. Members never inherit an env value: give
+  the key a home default and, if it has a safe one, a member default there, and read it only through
+  `registry.setting`, never with a `|| ENV` fallback. A new org creation path sets `clusterId` from
   `defaultClusterIdFrom`.
 - **Secrets are encrypted and write-only.** A new secret column goes through
   `SecretCryptoService.encryptIfSecret`, and read APIs never return it.
