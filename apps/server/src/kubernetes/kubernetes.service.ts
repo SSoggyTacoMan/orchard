@@ -19,7 +19,8 @@ import {
 import type { PodSizing } from './resource-spec';
 import { assertValidClaimName, assertValidVolumeSize, isPlatformOwnedClaim } from './pvc-limits';
 import { setClusterDenySource } from '../notifications/webhook-guard';
-import type { ClusterRegistryService, ClusterSettings } from './cluster-registry.service';
+import type { ClusterRegistryService } from './cluster-registry.service';
+import { resolveClusterSetting, type ClusterSettingKey } from './cluster-settings';
 
 const HOME = 'home';
 
@@ -410,18 +411,10 @@ export class KubernetesService {
     return this.kc!;
   }
 
-  async settingOf(clusterId: string, key: keyof ClusterSettings): Promise<string | undefined> {
+  async settingOf(clusterId: string, key: ClusterSettingKey): Promise<string | undefined> {
     const registry = await this.clusters();
     if (registry) return registry.setting(clusterId, key);
-    if (clusterId !== HOME) return undefined;
-    const fallback: Partial<Record<keyof ClusterSettings, string | undefined>> = {
-      storageClass: process.env.K8S_STORAGE_CLASS,
-      publicExposureIp: process.env.PUBLIC_EXPOSURE_IP,
-      ciliumEnabled: process.env.CILIUM_ENABLED,
-      extraDenyCidrs: process.env.PLATFORM_EXTRA_DENY_CIDRS
-    };
-    const value = fallback[key];
-    return value === undefined || value === '' ? undefined : value;
+    return resolveClusterSetting(clusterId, null, key);
   }
 
   private ciliumProbe = new Map<string, { at: number; result: boolean }>();

@@ -12,6 +12,7 @@ import {
 import { isExecableAppPod } from '../src/kubernetes/pod-exec-policy';
 import { shellCommand } from '../src/kubernetes/terminal.gateway';
 import { DatabaseShellService, type PsqlClusterPort } from '../src/projects/database-shell.service';
+import { resolveClusterSetting } from '../src/kubernetes/cluster-settings';
 
 const conn = { host: 'db-rw.ns.svc', port: 5432, user: 'app', password: 'pw', database: 'app' };
 
@@ -209,7 +210,11 @@ function harness(
     prisma,
     access as any,
     databases,
-    { clusterOf: async () => opts.podCluster ?? 'home' } as any,
+    {
+      clusterOf: async () => opts.podCluster ?? 'home',
+      settingFor: async (_namespace: string, key: any) =>
+        resolveClusterSetting(opts.podCluster ?? 'home', {}, key)
+    } as any,
     {
       log: async (a: any) => {
         audits.push(a);
@@ -229,6 +234,22 @@ test('open creates pod and secret in the database namespace and audits', async (
   assert.equal(h.secrets.size, 1);
   assert.deepEqual(h.calls.slice(0, 2), ['createPod:tenant-a', 'createSecret:tenant-a']);
   assert.equal(h.audits[0].action, 'database.shell.opened');
+});
+
+test('a psql pod runs under its own cluster runtime class, never the home one', async () => {
+  const previous = process.env.TENANT_RUNTIME_CLASS;
+  process.env.TENANT_RUNTIME_CLASS = 'gvisor';
+  try {
+    const home = harness();
+    await home.svc.open('db1', 'clerk');
+    assert.equal([...home.pods.values()][0].spec.runtimeClassName, 'gvisor');
+    const member = harness({ podCluster: 'fra' });
+    await member.svc.open('db1', 'clerk');
+    assert.equal([...member.pods.values()][0].spec.runtimeClassName, undefined);
+  } finally {
+    if (previous === undefined) delete process.env.TENANT_RUNTIME_CLASS;
+    else process.env.TENANT_RUNTIME_CLASS = previous;
+  }
 });
 
 test('viewer role is denied and nothing is created', async () => {

@@ -1,6 +1,7 @@
 import { assertOrgCanExposePublicPort } from './public-exposure-quota';
 import {
   pickFreePublicPort,
+  clusterServerPorts,
   readHeldPorts,
   takenPublicPorts,
   withPublicPortLock
@@ -3116,6 +3117,10 @@ export class DatabasesService {
     const reuse = database.publicIp === ip && database.publicPort ? database.publicPort : null;
     const previous = { publicIp: database.publicIp, publicPort: database.publicPort };
     const live = reuse === null ? await this.livePublicPorts(ip, database.namespace) : [];
+    const serverPorts = clusterServerPorts(
+      this.registry,
+      await this.registry.clusterOf(database.namespace)
+    );
     const port = await withPublicPortLock(this.prisma, ip, async (tx) => {
       await assertOrgCanExposePublicPort(tx, organizationId, { keptNumbers: keep });
       if (reuse !== null) return reuse;
@@ -3127,7 +3132,7 @@ export class DatabasesService {
         live,
         exceptDatabaseId: database.id
       });
-      const picked = pickFreePublicPort(taken);
+      const picked = pickFreePublicPort(taken, serverPorts);
       await tx.database.update({
         where: { id: database.id },
         data: { publicIp: ip, publicPort: picked }

@@ -11,17 +11,31 @@ export const HOST_RESERVED_PORTS: readonly number[] = [
   10256, 10257, 10259, 50000, 50001, 51820, 51821
 ];
 
-export function hostReservedPorts(env: NodeJS.ProcessEnv = process.env): Set<number> {
+export type ServerPorts = readonly (string | undefined)[];
+
+export function clusterServerPorts(
+  registry: {
+    setting(clusterId: string, key: 'publicHttpPort' | 'publicHttpsPort'): string | undefined;
+  },
+  clusterId: string
+): ServerPorts {
+  return [
+    registry.setting(clusterId, 'publicHttpPort'),
+    registry.setting(clusterId, 'publicHttpsPort')
+  ];
+}
+
+export function hostReservedPorts(serverPorts: ServerPorts): Set<number> {
   const out = new Set(HOST_RESERVED_PORTS);
-  for (const raw of [env.PUBLIC_HTTP_PORT, env.PUBLIC_HTTPS_PORT]) {
+  for (const raw of serverPorts) {
     const n = Number((raw ?? '').trim());
     if ((raw ?? '').trim() && Number.isInteger(n) && n >= 1 && n <= 65535) out.add(n);
   }
   return out;
 }
 
-export function assertNotHostReservedPort(port: number, env: NodeJS.ProcessEnv = process.env) {
-  if (hostReservedPorts(env).has(port)) {
+export function assertNotHostReservedPort(port: number, serverPorts: ServerPorts) {
+  if (hostReservedPorts(serverPorts).has(port)) {
     throw new BadRequestException(
       `Port ${port} belongs to the server itself, so apps can't use it. Pick another.`
     );
@@ -144,8 +158,8 @@ export async function takenPublicPorts(
   return taken;
 }
 
-export function pickFreePublicPort(taken: ReadonlySet<number>): number {
-  const reserved = hostReservedPorts();
+export function pickFreePublicPort(taken: ReadonlySet<number>, serverPorts: ServerPorts): number {
+  const reserved = hostReservedPorts(serverPorts);
   const free = (port: number) => !taken.has(port) && !reserved.has(port);
   const span = RANDOM_PUBLIC_PORT_MAX - RANDOM_PUBLIC_PORT_MIN + 1;
   for (let i = 0; i < 200; i++) {

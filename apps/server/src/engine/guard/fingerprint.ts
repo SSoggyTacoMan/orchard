@@ -9,7 +9,8 @@ import {
   projectDatabasePolicy,
   publicDatabasePolicy,
   publicDeploymentPolicy,
-  tenantDenyPolicy
+  tenantDenyPolicy,
+  tenantIngressNamespaces
 } from '../../kubernetes/security-policies';
 import { canonicalSpec } from './compare';
 
@@ -30,6 +31,7 @@ export function policyConfigFingerprint(): string {
     tenantDeny: canonicalSpec(
       'NetworkPolicy',
       tenantDenyPolicy(probeNs, {
+        ingressNamespaces: tenantIngressNamespaces(),
         allowProtectionProxy: false,
         clusterExcepts: [...probeCidrs, ...extraDenyCidrs]
       }).spec
@@ -37,6 +39,7 @@ export function policyConfigFingerprint(): string {
     tenantDenyProtected: canonicalSpec(
       'NetworkPolicy',
       tenantDenyPolicy(probeNs, {
+        ingressNamespaces: tenantIngressNamespaces(),
         allowProtectionProxy: true,
         clusterExcepts: [...probeCidrs, ...extraDenyCidrs]
       }).spec

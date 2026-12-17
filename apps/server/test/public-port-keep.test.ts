@@ -11,6 +11,7 @@ import {
   parsePortRange
 } from '../src/instance-settings/instance-settings.service';
 import { isPortCollision } from '../src/kubernetes/public-endpoint';
+import { resolveClusterSetting, type ClusterSettings } from '../src/kubernetes/cluster-settings';
 import {
   hostReservedPorts,
   matchPriorPorts,
@@ -46,6 +47,8 @@ interface Setup {
   collision?: boolean;
   exposeFails?: boolean;
   listFails?: boolean;
+  cluster?: string;
+  clusterSettings?: ClusterSettings;
 }
 
 const IP = '203.0.113.10';
@@ -115,10 +118,12 @@ function harness(setup: Setup = {}) {
 
   const service = Object.create(DeploymentsService.prototype) as any;
   service.instanceSettings = settings;
+  const clusterId = setup.cluster ?? 'home';
+  const own = (id: string) => (id === clusterId ? (setup.clusterSettings ?? {}) : {});
   service.clusters = {
-    settings: () => ({}),
-    setting: () => undefined,
-    clusterOf: async () => 'home'
+    settings: (id: string) => own(id),
+    setting: (id: string, key: any) => resolveClusterSetting(id, own(id), key),
+    clusterOf: async () => clusterId
   };
   service.access = {
     assertServicePortEditor: async (_d: string, _s: string, portId: string) => {
@@ -816,18 +821,34 @@ test(
 test(
   'the random picker skips a server port inside its range',
   withEnv({ ...clean, PUBLIC_HTTPS_PORT: '30443' }, async () => {
-    assert.ok(hostReservedPorts().has(30443));
+    assert.ok(hostReservedPorts([undefined, '30443']).has(30443));
     const h = harness();
     assert.equal((await rolling([30443, 30444], () => h.enable())).port, 30444);
+  })
+);
+
+test(
+  "a member reserves its own server ports, not the home cluster's",
+  withEnv({ ...clean, PUBLIC_HTTP_PORT: '8080', PUBLIC_HTTPS_PORT: '30443' }, async () => {
+    const settings = { ...choice, public_port_range: '1-65535' };
+    const member = (n: number) =>
+      harness({ settings, cluster: 'fra', clusterSettings: { publicHttpsPort: 30444 } }).enable({
+        port: n
+      });
+    assert.equal((await member(8080)).port, 8080);
+    assert.equal((await member(30443)).port, 30443);
+    for (const n of [80, 443, 30444]) {
+      await assert.rejects(member(n), /belongs to the server itself/);
+    }
   })
 );
 
 test('the picker falls back to a scan once random tries keep landing on taken ports', () => {
   const taken = new Set<number>();
   for (let p = 30000; p <= 32767; p++) if (p !== 32000) taken.add(p);
-  assert.equal(pickFreePublicPort(taken), 32000);
+  assert.equal(pickFreePublicPort(taken, []), 32000);
   taken.add(32000);
-  assert.throws(() => pickFreePublicPort(taken), /Every public port on this address is in use/);
+  assert.throws(() => pickFreePublicPort(taken, []), /Every public port on this address is in use/);
 });
 
 test('each prior port hands its state to at most one new port, by name first', () => {

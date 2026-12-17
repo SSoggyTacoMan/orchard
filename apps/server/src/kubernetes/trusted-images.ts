@@ -73,9 +73,6 @@ export const hardenedSecurityContext = () => ({
   seccompProfile: { type: 'RuntimeDefault' as const }
 });
 
-export const tenantRuntimeClassName = (): string | undefined =>
-  process.env.TENANT_RUNTIME_CLASS || undefined;
-
 export const EGRESS_BANDWIDTH_ANNOTATION = 'kubernetes.io/egress-bandwidth';
 
 const BANDWIDTH_QUANTITY = /^[1-9]\d*(?:[kKMGT]i?)?$/;

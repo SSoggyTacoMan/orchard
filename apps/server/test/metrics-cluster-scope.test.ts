@@ -20,6 +20,7 @@ import { ObservabilityService } from '../src/observability/observability.service
 import { VerdictsService } from '../src/observability/verdicts.service';
 import { ErrorIngestService } from '../src/observability/error-ingest.service';
 import { MetricAlertsService } from '../src/alerts/metric-alerts.service';
+import { resolveClusterSetting } from '../src/kubernetes/cluster-settings';
 
 const HOME_NS = 'acme-prod';
 const MEMBER_NS = 'globex-prod';
@@ -73,7 +74,8 @@ afterEach(() => {
 });
 
 const registry = {
-  clusterOf: async (ns: string | null | undefined) => (ns === MEMBER_NS ? 'fra' : 'home')
+  clusterOf: async (ns: string | null | undefined) => (ns === MEMBER_NS ? 'fra' : 'home'),
+  setting: (clusterId: string, key: any) => resolveClusterSetting(clusterId, {}, key)
 };
 
 function deploymentRow(namespace: string) {
@@ -141,7 +143,8 @@ function services(namespace: string) {
     vm,
     requests,
     presence,
-    scopes
+    scopes,
+    registry as any
   );
   const rightsizing = new RightsizingService(
     prisma,

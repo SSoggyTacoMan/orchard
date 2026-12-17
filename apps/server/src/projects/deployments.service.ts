@@ -1,6 +1,7 @@
 import { assertOrgCanExposeNodePort, assertOrgCanExposePublicPort } from './public-exposure-quota';
 import {
   assertNotHostReservedPort,
+  clusterServerPorts,
   matchPriorPorts,
   pickFreePublicPort,
   readHeldPorts,
@@ -107,11 +108,17 @@ import { StorageService } from '../organizations/storage.service';
 import { LOCAL_DEPLOYS_NEED_S3 } from '../instance-config/object-storage';
 import { ApplyQueueService } from '../apply/apply-queue.service';
 import { ApplyExecutorService } from '../apply/apply-executor.service';
-import { formatSlug, scrubIngress, isPlatformGeneratedHost } from './projects.utils';
+import {
+  clusterWildcardDomains,
+  formatSlug,
+  scrubIngress,
+  isPlatformGeneratedHost
+} from './projects.utils';
 
 const INGRESS_URL_SELECT = {
   host: true,
   path: true,
+  namespace: true,
   tlsSecretName: true,
   entrypoints: true
 } as const;
@@ -1412,6 +1419,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
             id: true,
             host: true,
             path: true,
+            namespace: true,
             tlsSecretName: true,
             entrypoints: true
           }
@@ -1423,6 +1431,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
                 id: true,
                 host: true,
                 path: true,
+                namespace: true,
                 tlsSecretName: true,
                 entrypoints: true
               }
@@ -5700,6 +5709,10 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     }
 
     const settings = await this.instancePublicPortSettings();
+    const serverPorts = clusterServerPorts(
+      this.clusters,
+      await this.clusters.clusterOf(deployment.namespace)
+    );
     let chosen: number | null = null;
     if (requested !== null) {
       if (!settings.choice) {
@@ -5718,7 +5731,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
           `Pick a port from ${settings.range.min} to ${settings.range.max}.`
         );
       }
-      assertNotHostReservedPort(n);
+      assertNotHostReservedPort(n, serverPorts);
       chosen = n;
     }
 
@@ -5763,7 +5776,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
           picked = previousPort;
         } else {
           moved = previousPort !== null;
-          picked = pickFreePublicPort(taken);
+          picked = pickFreePublicPort(taken, serverPorts);
         }
         await tx.servicePort.update({
           where: { id: port.id },
@@ -6332,6 +6345,12 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  async appDomainFor(namespace: string): Promise<string | null> {
+    const clusterId = await this.clusters.clusterOf(namespace);
+    const wildcard = clusterWildcardDomains(this.clusters, clusterId)[0];
+    return wildcard ? wildcard.suffix.replace(/^\./, '') : null;
+  }
+
   async publicPortHost(deployment: any): Promise<string | null> {
     return (
       (deployment?.namespace
@@ -6419,6 +6438,8 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
     if (result.ingresses && Array.isArray(result.ingresses)) {
       result.ingresses = result.ingresses.map((ing: any) => scrubIngress(ing));
     }
+
+    if (result.namespace) result.appDomain = await this.appDomainFor(result.namespace);
 
     return DeploymentsService.redactSecretEnv(result);
   }

@@ -144,13 +144,14 @@ test('a stale device already on the app can ride along while another is attached
 });
 
 test('a stale device keeps the live runtime class unless an offered one names its own', () => {
-  assert.deepEqual(deviceRuntimeClassPatch(['amd.com/gpu', 'squat.ai/dri'], classes), {});
-  assert.deepEqual(deviceRuntimeClassPatch(['amd.com/gpu', 'nvidia.com/gpu'], classes), {
+  assert.deepEqual(deviceRuntimeClassPatch(['amd.com/gpu', 'squat.ai/dri'], 'gvisor', classes), {});
+  assert.deepEqual(deviceRuntimeClassPatch(['amd.com/gpu', 'nvidia.com/gpu'], 'gvisor', classes), {
     runtimeClassName: 'nvidia'
   });
-  assert.deepEqual(deviceRuntimeClassPatch(['nvidia.com/gpu'], classes), {
+  assert.deepEqual(deviceRuntimeClassPatch(['nvidia.com/gpu'], 'gvisor', classes), {
     runtimeClassName: 'nvidia'
   });
+  assert.deepEqual(deviceRuntimeClassPatch([], undefined, classes), { runtimeClassName: null });
 });
 
 test('a count must be a real number, not a boolean, string or null', () => {
@@ -165,7 +166,7 @@ test('a count must be a real number, not a boolean, string or null', () => {
 
 test('a device the instance stopped offering fails loudly instead of losing its runtime', () => {
   assert.throws(
-    () => deviceRuntimeClassName(['amd.com/gpu'], classes),
+    () => deviceRuntimeClassName(['amd.com/gpu'], 'gvisor', classes),
     (e: unknown) =>
       e instanceof DeviceNotOfferedError &&
       e.resource === 'amd.com/gpu' &&
@@ -192,16 +193,10 @@ test('blue/green refuses an app that holds a device', () => {
 });
 
 test('a pod attaching a device runs under its class runtime, otherwise the tenant one', () => {
-  const previous = process.env.TENANT_RUNTIME_CLASS;
-  process.env.TENANT_RUNTIME_CLASS = 'gvisor';
-  try {
-    assert.equal(deviceRuntimeClassName(['nvidia.com/gpu'], classes), 'nvidia');
-    assert.equal(deviceRuntimeClassName(['squat.ai/dri'], classes), 'gvisor');
-    assert.equal(deviceRuntimeClassName([], classes), 'gvisor');
-  } finally {
-    if (previous === undefined) delete process.env.TENANT_RUNTIME_CLASS;
-    else process.env.TENANT_RUNTIME_CLASS = previous;
-  }
+  assert.equal(deviceRuntimeClassName(['nvidia.com/gpu'], 'gvisor', classes), 'nvidia');
+  assert.equal(deviceRuntimeClassName(['squat.ai/dri'], 'gvisor', classes), 'gvisor');
+  assert.equal(deviceRuntimeClassName([], 'gvisor', classes), 'gvisor');
+  assert.equal(deviceRuntimeClassName([], undefined, classes), undefined);
 });
 
 test('the device patch sets requests and limits together and clears removed ones', () => {
@@ -284,7 +279,7 @@ test('a blue/green clone keeps the device runtime class', () => {
           }
         }
       },
-      { image: 'b' }
+      { image: 'b', tenantRuntimeClass: 'gvisor' }
     );
     assert.equal(green.spec?.template.spec?.runtimeClassName, 'nvidia');
   } finally {

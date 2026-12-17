@@ -26,7 +26,8 @@ import {
   publicDeploymentPolicy,
   publicDeploymentPolicyName,
   publicDeploymentPorts,
-  tenantDenyPolicy
+  tenantDenyPolicy,
+  tenantIngressNamespaces
 } from '../../kubernetes/security-policies';
 import { GuardKind, GuardManifest } from './compare';
 import { GuardCluster, GuardKey } from './cluster';
@@ -59,7 +60,8 @@ export class PrismaGuardDesired implements GuardDesired {
     private readonly apiserver: () => Promise<ApiserverEndpoints | null> = async () => null,
     private readonly clusterExcepts: () => Promise<string[]> = async () => [],
     readonly clusterId: string = HOME_CLUSTER,
-    private readonly operatorNamespace: () => string = cnpgOperatorNamespace
+    private readonly operatorNamespace: () => string = cnpgOperatorNamespace,
+    private readonly ingressNamespaces: () => string[] = tenantIngressNamespaces
   ) {}
 
   private async onThisCluster(namespace: string): Promise<boolean> {
@@ -171,6 +173,7 @@ export class PrismaGuardDesired implements GuardDesired {
     const ns = key.namespace;
     if (key.name === TENANT_DENY_POLICY) {
       return tenantDenyPolicy(ns, {
+        ingressNamespaces: this.ingressNamespaces(),
         allowProtectionProxy: await namespaceHasProtectedIngress(this.prisma, ns),
         clusterExcepts: await this.clusterExcepts()
       }) as GuardManifest;

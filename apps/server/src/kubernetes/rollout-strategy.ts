@@ -162,7 +162,12 @@ function stripServerFields(meta: k8s.V1ObjectMeta | undefined): k8s.V1ObjectMeta
  */
 export function buildGreenDeployment(
   blue: k8s.V1Deployment,
-  opts: { image: string; args?: string[] | null; progressDeadlineSeconds?: number }
+  opts: {
+    image: string;
+    args?: string[] | null;
+    progressDeadlineSeconds?: number;
+    tenantRuntimeClass: string | undefined;
+  }
 ): k8s.V1Deployment {
   const name = blue.metadata?.name ?? '';
   const green = greenName(name);
@@ -204,7 +209,8 @@ export function buildGreenDeployment(
   }
   if (template.spec) {
     template.spec.runtimeClassName = deviceRuntimeClassName(
-      Object.keys(liveDeviceQuantities(containers[0]?.resources))
+      Object.keys(liveDeviceQuantities(containers[0]?.resources)),
+      opts.tenantRuntimeClass
     );
   }
   spec.template = template;

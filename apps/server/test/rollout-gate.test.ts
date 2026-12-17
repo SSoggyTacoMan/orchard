@@ -139,7 +139,11 @@ test('green is blue with its own name and selector, the candidate image, and no 
     },
     status: { readyReplicas: 2 }
   };
-  const green = buildGreenDeployment(blue, { image: 'new', args: null });
+  const green = buildGreenDeployment(blue, {
+    image: 'new',
+    args: null,
+    tenantRuntimeClass: undefined
+  });
   assert.equal(green.metadata?.name, 'web--green');
   assert.equal(green.metadata?.uid, undefined);
   assert.equal(green.metadata?.resourceVersion, undefined);

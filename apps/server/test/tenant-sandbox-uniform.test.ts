@@ -115,7 +115,7 @@ test('a blue/green candidate is sandboxed whatever its blue pod carried', async 
         }
       }
     };
-    const green = buildGreenDeployment(blue, { image: 'redis:8' });
+    const green = buildGreenDeployment(blue, { image: 'redis:8', tenantRuntimeClass: 'gvisor' });
     assert.equal(green.spec!.template.spec!.runtimeClassName, 'gvisor');
     assertHardened(green.spec!.template.spec!.containers[0].securityContext);
   });
@@ -137,11 +137,125 @@ test('job app steps with a tenant shell get the runtimeClass and hardened contex
           retries: 0,
           timeoutSeconds: 60
         },
-        { name: 'ojr-1', envSecret: 'env' }
+        { name: 'ojr-1', envSecret: 'env', runtimeClass: 'gvisor' }
       );
       const pod = job.spec!.template.spec!;
       assert.equal(pod.runtimeClassName, 'gvisor', image);
       assertHardened(pod.containers[0].securityContext);
     }
+  });
+});
+
+function memberWorkload(memberSettings: Record<string, unknown>) {
+  const calls: { created?: any; patched?: any } = {};
+  const memberApi = {
+    createNamespacedDeployment: async (_ns: string, b: any) => {
+      calls.created = b;
+    },
+    createNamespacedService: async () => ({ body: {} }),
+    readNamespacedService: async () => ({ body: { spec: { ports: [] } } }),
+    readNamespacedDeployment: async () => ({ body: { spec: { template: { spec: {} } } } }),
+    patchNamespacedDeployment: async (_n: string, _ns: string, patch: any) => {
+      calls.patched = patch;
+    }
+  };
+  const homeApi = new Proxy(
+    {},
+    {
+      get() {
+        throw new Error('a member workload must never reach the home cluster');
+      }
+    }
+  );
+  const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.kubernetes = { kc: { makeApiClient: () => homeApi }, ensureKubeConfig: () => undefined };
+  service.clusters = homeRegistry(service.kubernetes, {
+    namespaces: { 'acme-fra': 'fra' },
+    members: { fra: { kc: { makeApiClient: () => memberApi } } }
+  });
+  (service.clusters as any).clusters.get('fra').settings = memberSettings;
+  service.prisma = { project: { findFirst: async () => null } };
+  return { service, calls };
+}
+
+test('tenant pods on a member use its runtime class, never the home TENANT_RUNTIME_CLASS', async () => {
+  await withRuntime(async () => {
+    const bare = memberWorkload({});
+    await bare.service.createDeployment({
+      namespace: 'acme-fra',
+      name: 'cache',
+      image: 'redis',
+      ports: [{ name: 'redis', containerPort: 6379, servicePort: 6379, protocol: 'TCP' }]
+    });
+    assert.equal(bare.calls.created.spec.template.spec.runtimeClassName, undefined);
+    await bare.service.updateDeploymentImage('cache', 'acme-fra', 'redis:8');
+    assert.equal(bare.calls.patched.spec.template.spec.runtimeClassName, null);
+
+    const kata = memberWorkload({ tenantRuntimeClass: 'kata' });
+    await kata.service.createDeployment({
+      namespace: 'acme-fra',
+      name: 'cache',
+      image: 'redis',
+      ports: [{ name: 'redis', containerPort: 6379, servicePort: 6379, protocol: 'TCP' }]
+    });
+    assert.equal(kata.calls.created.spec.template.spec.runtimeClassName, 'kata');
+    await kata.service.updateDeploymentImage('cache', 'acme-fra', 'redis:8');
+    assert.equal(kata.calls.patched.spec.template.spec.runtimeClassName, 'kata');
+  });
+});
+
+test('job steps on a member launch under its runtime class, never the home one', async () => {
+  await withRuntime(async () => {
+    const launch = async (memberSettings: Record<string, unknown>) => {
+      let created: any;
+      const memberApi = {
+        createNamespacedJob: async (_ns: string, body: any) => {
+          created = body;
+          return { body: { metadata: { uid: 'u' } } };
+        }
+      };
+      const orchestrator = Object.create(JobsOrchestratorService.prototype) as any;
+      orchestrator.clusters = homeRegistry(
+        { kc: null },
+        {
+          namespaces: { 'acme-fra': 'fra' },
+          members: { fra: { kc: { makeApiClient: () => memberApi } } }
+        }
+      );
+      (orchestrator.clusters as any).clusters.get('fra').settings = memberSettings;
+      orchestrator.crypto = { decrypt: (v: string) => v };
+      orchestrator.jobsService = { emitRunChanged: () => undefined };
+      orchestrator.prisma = {
+        jobRun: {
+          findUniqueOrThrow: async () => ({
+            id: 'r1',
+            number: 1,
+            status: 'pending',
+            stepsSnapshot: [
+              {
+                stepOrder: 1,
+                name: 'run',
+                type: 'app',
+                image: 'registry.example.com/org/app:1',
+                shell: 'true',
+                envVars: [],
+                retries: 0,
+                timeoutSeconds: 60
+              }
+            ]
+          }),
+          updateMany: async () => ({ count: 1 })
+        },
+        jobRunStep: { update: async () => undefined }
+      };
+      await orchestrator.launchStep(
+        { jobId: 'j1', projectId: 'p1', organizationId: 'o1', namespace: 'acme-fra' },
+        'r1',
+        1
+      );
+      return created.spec.template.spec.runtimeClassName;
+    };
+    assert.equal(await launch({}), undefined);
+    assert.equal(await launch({ tenantRuntimeClass: 'kata' }), 'kata');
   });
 });

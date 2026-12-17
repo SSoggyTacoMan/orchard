@@ -6,6 +6,7 @@ import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-regi
 import {
   platformMetricsNamespace,
   r2ProxyNamespace,
+  clusterIngressNamespaces,
   tenantEgressNamespaces,
   tenantIngressNamespaces,
   tenantIngressPorts
@@ -242,7 +243,11 @@ export class KubeSelfTestCluster implements SelfTestCluster {
   }
 
   async discover(sameIp: string, otherIp: string): Promise<Topology> {
-    const ingressNamespaces = tenantEgressNamespaces(tenantIngressNamespaces());
+    const ingressNamespaces = tenantEgressNamespaces(
+      this.member
+        ? clusterIngressNamespaces(this.member.registry, this.member.clusterId)
+        : tenantIngressNamespaces()
+    );
     const servingPorts = tenantIngressPorts();
     const [apiserver, nodes, platformServices, ingressPods] = await Promise.all([
       (this.member

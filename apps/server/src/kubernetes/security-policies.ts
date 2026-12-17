@@ -2,6 +2,7 @@ import * as k8s from '@kubernetes/client-node';
 import * as crypto from 'crypto';
 import { truncateK8sName } from '../projects/projects.utils';
 import { localObjectStore, objectStorage } from '../instance-config/object-storage';
+import { HOME_CLUSTER, resolveClusterSetting } from './cluster-settings';
 
 /**
  * Namespaces a tenant pod may be reached from, and reach.
@@ -14,12 +15,31 @@ import { localObjectStore, objectStorage } from '../instance-config/object-stora
  * namespace, the controller cannot reach it, and Let's Encrypt gets a 502
  * instead of the token.
  */
-export function tenantIngressNamespaces(): string[] {
-  const configured = (process.env.TENANT_INGRESS_NAMESPACES || '')
+const namespaceList = (value: string): string[] =>
+  value
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean);
-  return configured.length ? configured : ['network', 'orchard'];
+
+export function ingressNamespacesFrom(clusterId: string, configured: string): string[] {
+  const parsed = namespaceList(configured);
+  return parsed.length
+    ? parsed
+    : namespaceList(resolveClusterSetting(clusterId, null, 'ingressNamespaces', {}));
+}
+
+export function clusterIngressNamespaces(
+  registry: { setting(clusterId: string, key: 'ingressNamespaces'): string },
+  clusterId: string
+): string[] {
+  return ingressNamespacesFrom(clusterId, registry.setting(clusterId, 'ingressNamespaces'));
+}
+
+export function tenantIngressNamespaces(): string[] {
+  return ingressNamespacesFrom(
+    HOME_CLUSTER,
+    resolveClusterSetting(HOME_CLUSTER, null, 'ingressNamespaces')
+  );
 }
 
 const K8S_NAMESPACE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -207,14 +227,14 @@ export interface CiliumPolicy {
 export function tenantDenyPolicy(
   namespace: string,
   opts: {
-    ingressNamespaces?: string[];
+    ingressNamespaces: string[];
     allowProtectionProxy?: boolean;
     clusterExcepts?: string[];
     blockedPorts?: number[];
     ingressPorts?: number[];
-  } = {}
+  }
 ): k8s.V1NetworkPolicy {
-  const ingressNamespaces = opts.ingressNamespaces ?? tenantIngressNamespaces();
+  const ingressNamespaces = opts.ingressNamespaces;
   const from = namespacePeers([namespace, ...ingressNamespaces]);
   if (opts.allowProtectionProxy && !ingressNamespaces.includes(PROTECTION_PROXY_SOURCE_NAMESPACE)) {
     from.push(...namespacePeers([PROTECTION_PROXY_SOURCE_NAMESPACE]));
@@ -515,7 +535,7 @@ export function cnpgApiserverPolicy(namespace: string): CiliumPolicy {
 }
 
 export function cnpgOperatorNamespace(): string {
-  return process.env.CNPG_OPERATOR_NAMESPACE || 'postgresql';
+  return resolveClusterSetting(HOME_CLUSTER, null, 'cnpgOperatorNamespace');
 }
 
 export function cnpgOperatorPolicy(

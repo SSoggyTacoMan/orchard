@@ -18,8 +18,12 @@ export function tenantIngressAnnotations(input: unknown): Record<string, string>
   return out;
 }
 
-export function isSanctionedIssuerValue(key: string, value: string, issuer: string): boolean {
+export function isSanctionedIssuerValue(
+  key: string,
+  value: string,
+  issuer: string | null | undefined
+): boolean {
   if (key === 'cert-manager.io/issuer') return false;
-  if (key === ISSUER_ANNOTATION) return value === issuer;
+  if (key === ISSUER_ANNOTATION) return !!issuer && value === issuer;
   return true;
 }

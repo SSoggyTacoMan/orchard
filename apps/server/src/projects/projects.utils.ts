@@ -354,7 +354,7 @@ export const OWN_CERT_PREFIX = 'leaf-cert-';
 export function desiredWildcardTls(
   host: string,
   currentSecret: string | null,
-  newIssuer: string,
+  newIssuer: string | null,
   wildcards: WildcardDomain[] = platformWildcardDomains()
 ): { secretName: string | null; clusterIssuer: string | null } | null {
   if (!currentSecret) return null;
@@ -362,6 +362,7 @@ export function desiredWildcardTls(
   const desired = wildcards.find((w) => host.endsWith(w.suffix))?.secret ?? null;
 
   if (desired === currentSecret) return null;
+  if (!desired && !newIssuer) return null;
 
   // Once a wildcard is removed from config there is nothing left to compare
   // against, so a stale wildcard secret is told apart from a per-host one by

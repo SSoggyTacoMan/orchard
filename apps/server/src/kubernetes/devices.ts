@@ -1,6 +1,5 @@
 import { Logger } from '@nestjs/common';
 import type * as k8s from '@kubernetes/client-node';
-import { tenantRuntimeClassName } from './trusted-images';
 
 export interface DeviceClass {
   resource: string;
@@ -196,6 +195,7 @@ export class DeviceNotOfferedError extends Error {
 
 export function deviceRuntimeClassName(
   resources: Iterable<string>,
+  tenantRuntimeClass: string | undefined,
   classes: DeviceClass[] = deviceClasses()
 ): string | undefined {
   let runtimeClassName: string | undefined;
@@ -204,11 +204,12 @@ export function deviceRuntimeClassName(
     if (!cls) throw new DeviceNotOfferedError(resource);
     runtimeClassName ??= cls.runtimeClassName;
   }
-  return runtimeClassName ?? tenantRuntimeClassName();
+  return runtimeClassName ?? (tenantRuntimeClass || undefined);
 }
 
 export function deviceRuntimeClassPatch(
   resources: Iterable<string>,
+  tenantRuntimeClass: string | undefined,
   classes: DeviceClass[] = deviceClasses()
 ): { runtimeClassName?: string | null } {
   const all = [...resources];
@@ -217,7 +218,7 @@ export function deviceRuntimeClassPatch(
     .map((r) => classes.find((c) => c.resource === r)?.runtimeClassName)
     .find(Boolean);
   if (offered.length < all.length && !explicit) return {};
-  return { runtimeClassName: deviceRuntimeClassName(offered, classes) ?? null };
+  return { runtimeClassName: deviceRuntimeClassName(offered, tenantRuntimeClass, classes) ?? null };
 }
 
 export const holdsDevices = (

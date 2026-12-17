@@ -5,11 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
 import { buildPlacement, ResolvedPlacement } from '../kubernetes/kubernetes.service';
 import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
-import {
-  hardenedSecurityContext,
-  tenantPodAnnotations,
-  tenantRuntimeClassName
-} from '../kubernetes/trusted-images';
+import { hardenedSecurityContext, tenantPodAnnotations } from '../kubernetes/trusted-images';
 import { containerResources, type PodSizing } from '../kubernetes/resource-spec';
 import { readPodLog } from '../kubernetes/pod-log-text';
 import { QuotasService } from '../quotas/quotas.service';
@@ -276,6 +272,7 @@ export class JobsOrchestratorService {
       runNumber?: number;
       scriptsConfigMap?: string;
       envSecret: string;
+      runtimeClass: string | undefined;
     }
   ): k8s.V1Job {
     const labels: Record<string, string> = {
@@ -346,7 +343,7 @@ export class JobsOrchestratorService {
           spec: {
             restartPolicy: 'Never',
             automountServiceAccountToken: false,
-            runtimeClassName: tenantRuntimeClassName(),
+            runtimeClassName: opts.runtimeClass,
             affinity: pinToBuildArch(ctx.placement?.affinity, step.image, ctx.registryProject),
             tolerations: ctx.placement?.tolerations,
             imagePullSecrets: pullSecrets.length ? pullSecrets : undefined,
@@ -463,7 +460,8 @@ export class JobsOrchestratorService {
     const firstStep = resolved[0];
     const template = this.buildStepJobManifest(ctx, firstStep, {
       scriptsConfigMap: jobScriptsConfigMapName(job.id),
-      envSecret: jobEnvSecretName(job.id)
+      envSecret: jobEnvSecretName(job.id),
+      runtimeClass: await this.clusters.settingFor(namespace, 'tenantRuntimeClass')
     });
 
     const desired: k8s.V1CronJob = {
@@ -740,7 +738,8 @@ export class JobsOrchestratorService {
       runId,
       runNumber: run.number,
       scriptsConfigMap: runScriptsConfigMapName(runId),
-      envSecret: runEnvSecretName(runId)
+      envSecret: runEnvSecretName(runId),
+      runtimeClass: await this.clusters.settingFor(ctx.namespace, 'tenantRuntimeClass')
     });
 
     const now = new Date();

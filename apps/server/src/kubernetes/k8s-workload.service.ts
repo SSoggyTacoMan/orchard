@@ -53,11 +53,7 @@ import {
   type DeviceDemandAction,
   type DeviceRequest
 } from './devices';
-import {
-  hardenedSecurityContext,
-  tenantPodAnnotations,
-  tenantRuntimeClassName
-} from './trusted-images';
+import { hardenedSecurityContext, tenantPodAnnotations } from './trusted-images';
 import { TAILSCALE_EGRESS_EXCEPT, tailscaleImage, tailscaleSecurityContext } from './tailscale-pod';
 import { tenantBlockedEgressPorts } from './security-policies';
 import {
@@ -236,6 +232,10 @@ export class K8sWorkloadService {
 
   private async getDefaultNodeIp(coreApi: k8s.CoreV1Api, namespace: string) {
     return this.kubernetes.getDefaultNodeIp(coreApi, await this.clusters.clusterOf(namespace));
+  }
+
+  private tenantRuntimeClass(namespace: string): Promise<string | undefined> {
+    return this.clusters.settingFor(namespace, 'tenantRuntimeClass');
   }
 
   private createPVC(namespace: string, name: string, storageSize = '1Gi') {
@@ -1058,7 +1058,10 @@ export class K8sWorkloadService {
               // pod do `selfsubjectreviews` and (more importantly) carries
               // any unintended RBAC grants out of the namespace.
               automountServiceAccountToken: false,
-              runtimeClassName: deviceRuntimeClassName(Object.keys(devices)),
+              runtimeClassName: deviceRuntimeClassName(
+                Object.keys(devices),
+                await this.tenantRuntimeClass(cleanNamespace)
+              ),
               containers: [container],
               imagePullSecrets: options.imagePullSecrets?.length
                 ? options.imagePullSecrets
@@ -2558,7 +2561,10 @@ export class K8sWorkloadService {
     if (resources.length === 0) return;
     let runtimeClassName: string | undefined;
     try {
-      runtimeClassName = deviceRuntimeClassName(resources);
+      runtimeClassName = deviceRuntimeClassName(
+        resources,
+        await this.tenantRuntimeClass(input.namespace)
+      );
     } catch (error) {
       throw new BadRequestException({
         error: 'Failed to create deployment',
@@ -2672,7 +2678,10 @@ export class K8sWorkloadService {
       const attaching = Object.keys(devices).length > 0;
       const liveDevices = liveDeviceQuantities(container.resources);
       const podSpec = live.body.spec?.template?.spec;
-      const runtimeClassPatch = deviceRuntimeClassPatch(Object.keys(devices));
+      const runtimeClassPatch = deviceRuntimeClassPatch(
+        Object.keys(devices),
+        await this.tenantRuntimeClass(cleanNamespace)
+      );
       const tolerations = swapDeviceTolerations(
         podSpec?.tolerations,
         Object.keys(liveDevices),
@@ -2971,7 +2980,13 @@ export class K8sWorkloadService {
       const runtimeClassPatch =
         liveDevices === null
           ? {}
-          : { runtimeClassName: deviceRuntimeClassName(liveDevices) ?? null };
+          : {
+              runtimeClassName:
+                deviceRuntimeClassName(
+                  liveDevices,
+                  await this.tenantRuntimeClass(cleanNamespace)
+                ) ?? null
+            };
 
       const containerPatch = {
         name: cleanDeploymentName,
@@ -3187,7 +3202,11 @@ export class K8sWorkloadService {
     }
 
     await this.removeGreen(appsApi, green, namespace);
-    const body = buildGreenDeployment(blue, { image: opts.image, args: opts.args });
+    const body = buildGreenDeployment(blue, {
+      image: opts.image,
+      args: opts.args,
+      tenantRuntimeClass: await this.tenantRuntimeClass(namespace)
+    });
     this.applyProbesTo(body, opts.healthCheck);
     if (opts.resources) applySizingTo(body, opts.resources);
     log(`Starting ${green} with ${opts.image}`);
@@ -4024,7 +4043,7 @@ export class K8sWorkloadService {
           metadata: { labels: podLabels },
           spec: {
             serviceAccountName: saName,
-            runtimeClassName: tenantRuntimeClassName(),
+            runtimeClassName: await this.tenantRuntimeClass(namespace),
             containers: [
               {
                 name: 'tailscale',

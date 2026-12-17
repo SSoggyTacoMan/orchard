@@ -37,6 +37,7 @@ import {
   TENANT_NAMESPACE_LABEL_SELECTORS,
   ciliumDenyPolicy,
   ciliumIngressPolicy,
+  clusterIngressNamespaces,
   cnpgApiserverPolicy,
   namespaceHasProtectedIngress,
   projectDatabasePolicy,
@@ -872,6 +873,7 @@ export class K8sNamespaceService implements OnModuleInit {
       const networkingApi = kc.makeApiClient(k8s.NetworkingV1Api);
 
       const networkPolicyBody = tenantDenyPolicy(cleanNamespace, {
+        ingressNamespaces: clusterIngressNamespaces(this.registry, cluster),
         allowProtectionProxy: await namespaceHasProtectedIngress(this.prisma, cleanNamespace),
         clusterExcepts: await this.kubernetes.tenantExceptCidrs({ clusterId: cluster })
       });

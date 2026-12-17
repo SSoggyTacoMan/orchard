@@ -891,7 +891,13 @@ export class ComposeStacksService {
             ingresses: {
               where: { redirectTarget: null },
               orderBy: { createdAt: 'asc' },
-              select: { host: true, path: true, tlsSecretName: true, entrypoints: true }
+              select: {
+                host: true,
+                path: true,
+                namespace: true,
+                tlsSecretName: true,
+                entrypoints: true
+              }
             }
           }
         }

@@ -29,11 +29,7 @@ import {
 } from './kubernetes.service';
 import { mapServicePorts, ensureUniqueServicePorts, sanitizePortEntries } from './port-utils';
 import { portsHeldOnIp, publicTrafficPolicy } from './held-ports';
-import {
-  truncateK8sName,
-  clusterWildcardDomains,
-  CERT_CLUSTER_ISSUER
-} from '../projects/projects.utils';
+import { truncateK8sName, clusterWildcardDomains } from '../projects/projects.utils';
 import { isSanctionedIssuerValue } from './ingress-annotations';
 import { k8sErrorMessage } from './k8s-error';
 import { syncTlsSecret } from './tls-secret-sync';
@@ -540,8 +536,8 @@ export class K8sNetworkService implements OnModuleInit {
     return this.kubernetes.getDefaultNodeIp(coreApi, await this.registry.clusterOf(namespace));
   }
 
-  async certIssuerFor(namespace: string): Promise<string> {
-    return (await this.registry.settingFor(namespace, 'certIssuer')) || CERT_CLUSTER_ISSUER;
+  async certIssuerFor(namespace: string): Promise<string | undefined> {
+    return this.registry.settingFor(namespace, 'certIssuer');
   }
 
   async listEndpoints(namespace?: string) {

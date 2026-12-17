@@ -1,7 +1,6 @@
 import {
-  CLUSTER_LOCAL_SETTINGS,
-  ClusterRegistryService,
   HOME_CLUSTER,
+  resolveClusterSetting,
   type ClusterSettings
 } from '../../src/kubernetes/cluster-registry.service';
 
@@ -33,11 +32,7 @@ export function fakeClusterRegistry(
     usableIds: () => Object.keys(kcs).filter((id) => kcs[id]),
     name: (clusterId: string) => clusterId,
     settings: (clusterId: string) => options.settings?.[clusterId] ?? {},
-    setting: (clusterId: string, key: keyof ClusterSettings) => {
-      const own = options.settings?.[clusterId]?.[key];
-      if (own !== undefined && own !== '') return String(own);
-      if (clusterId !== HOME_CLUSTER && CLUSTER_LOCAL_SETTINGS.has(key)) return undefined;
-      return process.env[ClusterRegistryService.envFor(key)] || undefined;
-    }
+    setting: (clusterId: string, key: keyof ClusterSettings) =>
+      resolveClusterSetting(clusterId, options.settings?.[clusterId], key)
   };
 }

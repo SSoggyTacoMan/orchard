@@ -11,64 +11,26 @@ import { createHash } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
 import { KubernetesService } from './kubernetes.service';
+import {
+  HOME_CLUSTER,
+  clusterSettingEnv,
+  resolveClusterSetting,
+  type ClusterSettingKey,
+  type ClusterSettings,
+  type DefaultedClusterSettingKey
+} from './cluster-settings';
 
-export const HOME_CLUSTER = 'home';
+export {
+  CLUSTER_SETTING_KEYS,
+  HOME_CLUSTER,
+  HOME_SETTING_DEFAULTS,
+  MEMBER_SETTING_DEFAULTS,
+  resolveClusterSetting,
+  type ClusterSettingKey,
+  type ClusterSettings
+} from './cluster-settings';
 
 export const CLUSTER_ID_PATTERN = /^[a-z]([a-z0-9-]{0,22}[a-z0-9])?$/;
-
-export interface ClusterSettings {
-  ingressClass?: string;
-  storageClass?: string;
-  certIssuer?: string;
-  appDomain?: string;
-  wildcardDomains?: string;
-  wildcardTlsSourceNamespace?: string;
-  publicExposureIp?: string;
-  ingressCname?: string;
-  publicHttpPort?: number;
-  publicHttpsPort?: number;
-  cnpgOperatorNamespace?: string;
-  backupProxyEndpoint?: string;
-  ciliumEnabled?: boolean;
-  extraDenyCidrs?: string;
-  tenantRuntimeClass?: string;
-  publicDeploymentDomain?: string;
-  registryProject?: string;
-}
-
-const SETTING_ENV: Record<keyof ClusterSettings, string> = {
-  ingressClass: 'K8S_INGRESS_CLASS',
-  storageClass: 'K8S_STORAGE_CLASS',
-  certIssuer: 'CERT_CLUSTER_ISSUER',
-  appDomain: 'APP_DOMAIN',
-  wildcardDomains: 'PLATFORM_WILDCARD_DOMAINS',
-  wildcardTlsSourceNamespace: 'WILDCARD_TLS_SOURCE_NAMESPACE',
-  publicExposureIp: 'PUBLIC_EXPOSURE_IP',
-  ingressCname: 'INGRESS_CNAME',
-  publicHttpPort: 'PUBLIC_HTTP_PORT',
-  publicHttpsPort: 'PUBLIC_HTTPS_PORT',
-  cnpgOperatorNamespace: 'CNPG_OPERATOR_NAMESPACE',
-  backupProxyEndpoint: 'BACKUP_PROXY_ENDPOINT',
-  ciliumEnabled: 'CILIUM_ENABLED',
-  extraDenyCidrs: 'PLATFORM_EXTRA_DENY_CIDRS',
-  tenantRuntimeClass: 'TENANT_RUNTIME_CLASS',
-  publicDeploymentDomain: 'PUBLIC_DEPLOYMENT_DOMAIN',
-  registryProject: 'REGISTRY_PROJECT'
-};
-
-export const CLUSTER_SETTING_KEYS = Object.keys(SETTING_ENV) as (keyof ClusterSettings)[];
-
-export const CLUSTER_LOCAL_SETTINGS = new Set<keyof ClusterSettings>([
-  'appDomain',
-  'wildcardDomains',
-  'wildcardTlsSourceNamespace',
-  'publicExposureIp',
-  'ingressCname',
-  'backupProxyEndpoint',
-  'extraDenyCidrs',
-  'publicDeploymentDomain',
-  'registryProject'
-]);
 
 export type ClusterStatus = 'connecting' | 'ready' | 'unreachable' | 'mismatch' | 'disabled';
 
@@ -311,6 +273,10 @@ export class ClusterRegistryService implements OnModuleInit, OnModuleDestroy {
     return this.kc(await this.clusterOf(namespace));
   }
 
+  knownClusterOf(namespace: string): string | undefined {
+    return this.namespaces.get(namespace);
+  }
+
   remember(namespace: string, clusterId: string): void {
     this.namespaces.set(namespace, clusterId);
   }
@@ -331,22 +297,20 @@ export class ClusterRegistryService implements OnModuleInit, OnModuleDestroy {
     return this.clusters.get(clusterId)?.settings ?? {};
   }
 
-  setting(clusterId: string, key: keyof ClusterSettings): string | undefined {
-    const own = this.settings(clusterId)[key];
-    if (own !== undefined && own !== null && own !== '') return String(own);
-    if (clusterId !== HOME_CLUSTER && CLUSTER_LOCAL_SETTINGS.has(key)) return undefined;
-    const env = process.env[SETTING_ENV[key]];
-    return env === undefined || env === '' ? undefined : env;
+  setting(clusterId: string, key: DefaultedClusterSettingKey): string;
+  setting(clusterId: string, key: ClusterSettingKey): string | undefined;
+  setting(clusterId: string, key: ClusterSettingKey): string | undefined {
+    return resolveClusterSetting(clusterId, this.settings(clusterId), key);
   }
 
   async settingFor(
     namespace: string | null | undefined,
-    key: keyof ClusterSettings
+    key: ClusterSettingKey
   ): Promise<string | undefined> {
     return this.setting(await this.clusterOf(namespace), key);
   }
 
-  static envFor(key: keyof ClusterSettings): string {
-    return SETTING_ENV[key];
+  static envFor(key: ClusterSettingKey): string {
+    return clusterSettingEnv(key);
   }
 }

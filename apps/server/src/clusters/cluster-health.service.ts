@@ -12,6 +12,7 @@ import {
   HOME_CLUSTER,
   credentialFingerprint,
   parseMemberKubeConfig,
+  resolveClusterSetting,
   type ClusterSettings
 } from '../kubernetes/cluster-registry.service';
 import { isolationOptionsFor } from '../doctor/isolation-prereqs';
@@ -187,11 +188,10 @@ export class ClusterHealthService {
     proof?: IsolationProof
   ): Promise<IsolationOutcome> {
     if (clusterId === HOME_CLUSTER) return null;
-    const runtimeClass = settings
-      ? (settings.tenantRuntimeClass ?? '').trim() ||
-        (process.env.TENANT_RUNTIME_CLASS ?? '').trim() ||
-        null
-      : isolationOptionsFor(this.registry, clusterId).runtimeClass;
+    const runtimeClass = isolationOptionsFor(
+      settings ? { setting: (id, key) => resolveClusterSetting(id, settings, key) } : this.registry,
+      clusterId
+    ).runtimeClass;
     const registryGap = settings
       ? effectiveRegistryProject(clusterId, settings)
         ? null

@@ -5,6 +5,7 @@ import { DoctorService, httpProbe, requestFact } from '../src/doctor/doctor.serv
 import { DoctorController } from '../src/doctor/doctor.controller';
 import { CHECK_IDS, EXPECTED_POLICIES, MEMBER_CHECK_IDS } from '../src/doctor/doctor.checks';
 import { checkIsolationPrereqs } from '../src/doctor/isolation-prereqs';
+import { resolveClusterSetting } from '../src/kubernetes/cluster-settings';
 import type { ClusterReader } from '../src/doctor/cluster-reader';
 import { REQUIRES_SUPERADMIN_KEY } from '../src/auth/decorators';
 
@@ -294,4 +295,44 @@ test('a member cluster is checked against its own tenant runtime class', async (
   const runtime = report.checks.find((c: any) => c.id === 'tenant-runtime-class');
   assert.equal(runtime.status, 'fail');
   assert.match(runtime.evidence, /kata-fra/);
+});
+
+test('a member is checked against its own defaults, never the home issuer or runtime', async () => {
+  const issuers: string[] = [];
+  const runtimes: string[] = [];
+  const svc: any = service(reader(), okFetch, {
+    fra: reader({
+      clusterIssuer: async (name) => {
+        issuers.push(name);
+        return { exists: true, ready: true };
+      },
+      runtimeClassExists: async (name) => {
+        runtimes.push(name);
+        return true;
+      }
+    })
+  });
+  svc.registry.setting = (id: string, key: any) => resolveClusterSetting(id, {}, key);
+  const prev = {
+    issuer: process.env.CERT_CLUSTER_ISSUER,
+    runtime: process.env.TENANT_RUNTIME_CLASS
+  };
+  process.env.CERT_CLUSTER_ISSUER = 'home-issuer';
+  process.env.TENANT_RUNTIME_CLASS = 'home-runtime';
+  try {
+    const report = await svc.report(null, 'fra');
+    assert.deepEqual(issuers, []);
+    assert.deepEqual(runtimes, []);
+    const issuer = report.checks.find((c: any) => c.id === 'cert-issuer');
+    assert.equal(issuer.status, 'pass');
+    assert.match(issuer.evidence, /TLS is off/);
+    const runtime = report.checks.find((c: any) => c.id === 'tenant-runtime-class');
+    assert.equal(runtime.status, 'warn');
+    assert.doesNotMatch(runtime.evidence, /home-runtime|TENANT_RUNTIME_CLASS/);
+  } finally {
+    if (prev.issuer === undefined) delete process.env.CERT_CLUSTER_ISSUER;
+    else process.env.CERT_CLUSTER_ISSUER = prev.issuer;
+    if (prev.runtime === undefined) delete process.env.TENANT_RUNTIME_CLASS;
+    else process.env.TENANT_RUNTIME_CLASS = prev.runtime;
+  }
 });

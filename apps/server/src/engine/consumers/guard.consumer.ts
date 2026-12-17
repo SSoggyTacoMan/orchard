@@ -9,7 +9,9 @@ import { GuardCluster, GuardKey, K8sGuardCluster, statusOf } from '../guard/clus
 import {
   DATABASE_PLATFORM_POLICY,
   TENANT_DENY_POLICY,
-  cnpgOperatorNamespace
+  clusterIngressNamespaces,
+  cnpgOperatorNamespace,
+  tenantIngressNamespaces
 } from '../../kubernetes/security-policies';
 import { DesiredObject, GuardDesired, PrismaGuardDesired } from '../guard/desired';
 import { RestoreLimiter } from '../guard/restore-limiter';
@@ -106,7 +108,9 @@ export class GuardConsumer implements OnModuleDestroy {
       () => kubernetes.apiserverEndpoints(),
       () => kubernetes.tenantExceptCidrs(),
       HOME_CLUSTER,
-      () => registry?.setting(HOME_CLUSTER, 'cnpgOperatorNamespace') || cnpgOperatorNamespace()
+      () => registry?.setting(HOME_CLUSTER, 'cnpgOperatorNamespace') ?? cnpgOperatorNamespace(),
+      () =>
+        registry ? clusterIngressNamespaces(registry, HOME_CLUSTER) : tenantIngressNamespaces()
     );
   }
 
@@ -145,7 +149,8 @@ export class GuardConsumer implements OnModuleDestroy {
       () => kubernetes.apiserverEndpoints(clusterId),
       () => kubernetes.tenantExceptCidrs({ clusterId }),
       clusterId,
-      () => registry.setting(clusterId, 'cnpgOperatorNamespace') || cnpgOperatorNamespace()
+      () => registry.setting(clusterId, 'cnpgOperatorNamespace'),
+      () => clusterIngressNamespaces(registry, clusterId)
     );
   }
 

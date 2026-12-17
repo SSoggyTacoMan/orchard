@@ -229,6 +229,65 @@ test('the tenant policy writer and the guard build the same deny policy', async 
   assert.ok(!excepts.includes('198.51.100.10/32'));
 });
 
+async function denyPoliciesOn(memberIngressNamespaces?: string) {
+  const { kube, registry } = threeClusters();
+  const written: any[] = [];
+  const clusters: Map<string, any> = (registry as any).clusters;
+  if (memberIngressNamespaces)
+    clusters.get('fra').settings.ingressNamespaces = memberIngressNamespaces;
+  const fraKc = clusters.get('fra').kc;
+  clusters.get('fra').kc = {
+    ...fraKc,
+    makeApiClient: (api: any) =>
+      api === k8s.NetworkingV1Api
+        ? { createNamespacedNetworkPolicy: async (_ns: string, body: any) => written.push(body) }
+        : fraKc.makeApiClient(api)
+  };
+  kube.isCiliumAvailable = async () => false;
+  const prisma: any = {
+    ingress: { count: async () => 0 },
+    environment: { findUnique: async () => ({ clusterId: 'fra' }) }
+  };
+  const namespaces = new K8sNamespaceService(
+    prisma,
+    kube,
+    { canCoordinate: false } as any,
+    registry
+  );
+  await namespaces.createNetworkPolicy('acme-web', 'fra');
+  const guard = new GuardConsumer(prisma, kube, { log: async () => {} } as any, registry);
+  const key = { kind: 'NetworkPolicy', namespace: 'acme-web', name: TENANT_DENY_POLICY };
+  const fromMember = await (guard.forCluster('fra') as any).desired.networkPolicy(key, 'p1');
+  const fromHome = await (guard as any).desired.networkPolicy(key, 'p1');
+  const sources = (policy: any) =>
+    policy.spec.ingress[0].from.map(
+      (peer: any) => peer.namespaceSelector.matchLabels['kubernetes.io/metadata.name']
+    );
+  return { written: written[0], fromMember, sources, fromHome };
+}
+
+test('a member tenant policy admits its own ingress namespaces, never the home env list', async () => {
+  const previous = process.env.TENANT_INGRESS_NAMESPACES;
+  process.env.TENANT_INGRESS_NAMESPACES = 'home-ingress,orchard';
+  try {
+    const byDefault = await denyPoliciesOn();
+    assert.deepEqual(byDefault.sources(byDefault.written), ['acme-web', 'network']);
+    assert.deepEqual(byDefault.fromMember.spec, byDefault.written.spec);
+    assert.deepEqual(byDefault.sources(byDefault.fromHome), [
+      'acme-web',
+      'home-ingress',
+      'orchard'
+    ]);
+
+    const own = await denyPoliciesOn('kube-system');
+    assert.deepEqual(own.sources(own.written), ['acme-web', 'kube-system']);
+    assert.deepEqual(own.fromMember.spec, own.written.spec);
+  } finally {
+    if (previous === undefined) delete process.env.TENANT_INGRESS_NAMESPACES;
+    else process.env.TENANT_INGRESS_NAMESPACES = previous;
+  }
+});
+
 test('the apply executor never falls back to home for a disconnected cluster', async () => {
   const applied: string[] = [];
   const homeKc = { makeApiClient: () => ({ patch: async () => applied.push('home') }) };

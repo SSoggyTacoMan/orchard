@@ -861,6 +861,7 @@ export class TemplatesService implements OnModuleInit, OnModuleDestroy {
             name: true,
             host: true,
             path: true,
+            namespace: true,
             tlsSecretName: true,
             entrypoints: true,
             deploymentId: true

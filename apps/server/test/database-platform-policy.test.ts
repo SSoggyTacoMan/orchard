@@ -159,10 +159,16 @@ test('the tenant policy follows the configured r2-proxy namespace', () => {
     ports: [{ protocol: 'TCP', port: 9000 }]
   });
   withEnv({ PLATFORM_R2_PROXY_NAMESPACE: undefined }, () => {
-    assert.deepEqual(tenantDenyPolicy('ns').spec?.egress?.at(-1), peer('orchard-r2-proxy'));
+    assert.deepEqual(
+      tenantDenyPolicy('ns', { ingressNamespaces: ['network'] }).spec?.egress?.at(-1),
+      peer('orchard-r2-proxy')
+    );
   });
   withEnv({ PLATFORM_R2_PROXY_NAMESPACE: 'backup-proxy' }, () => {
-    assert.deepEqual(tenantDenyPolicy('ns').spec?.egress?.at(-1), peer('backup-proxy'));
+    assert.deepEqual(
+      tenantDenyPolicy('ns', { ingressNamespaces: ['network'] }).spec?.egress?.at(-1),
+      peer('backup-proxy')
+    );
   });
 });
 

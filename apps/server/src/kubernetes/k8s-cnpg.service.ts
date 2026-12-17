@@ -117,7 +117,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   // operator goes blind ("Instance Status Extraction Error") and any pod
   // disturbance becomes a restart it cannot manage (2026-07-20 incident).
   operatorNamespace(clusterId: string): string {
-    return this.registry.setting(clusterId, 'cnpgOperatorNamespace') || 'postgresql';
+    return this.registry.setting(clusterId, 'cnpgOperatorNamespace');
   }
 
   private defaultsTimer?: ReturnType<typeof setInterval>;

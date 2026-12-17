@@ -27,7 +27,7 @@ import { buildPhases } from './build-phases';
 import {
   STATUS_CLASSES,
   configuredAdapter,
-  guessedAdapter,
+  adapterForIngressClass,
   ingressQueries,
   type IngressQueries,
   type IngressTarget,
@@ -41,6 +41,7 @@ import {
 } from '../metrics/victoria-metrics.service';
 import { SignalPresenceService } from '../metrics/signal-presence.service';
 import { StoreScopeService } from '../metrics/store-scope.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 import type { StoreScope } from '../metrics/store-scope';
 import { hasContainerSignal, httpFlavors } from '../metrics/signal-presence';
 
@@ -177,7 +178,8 @@ export class ObservabilityService {
     private readonly vm: VictoriaMetricsService,
     private readonly requests: RequestsService,
     private readonly presence: SignalPresenceService,
-    private readonly scopes: StoreScopeService
+    private readonly scopes: StoreScopeService,
+    private readonly clusters: ClusterRegistryService
   ) {}
 
   private async metricsFor(namespace: string): Promise<MetricsReader> {
@@ -988,7 +990,11 @@ export class ObservabilityService {
     if (configured) return configured.id;
     const presence = await this.presence.current(scope).catch(() => null);
     const found = presence ? httpFlavors(presence, target)[0] : undefined;
-    return found ?? guessedAdapter().id;
+    return (
+      found ??
+      adapterForIngressClass(this.clusters.setting(scope.clusterId ?? HOME_CLUSTER, 'ingressClass'))
+        .id
+    );
   }
 
   async ingressFor(deploymentId: string): Promise<IngressQueries | null> {

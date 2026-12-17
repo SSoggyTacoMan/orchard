@@ -171,7 +171,7 @@ export class DoctorService {
     const cluster = <T>(read: (r: ClusterReader) => Promise<T>): Promise<Fact<T>> =>
       reader ? fact(() => read(reader)) : Promise.resolve({ ok: false, error: missing });
     const skipped = { ok: false, error: MEMBER_SKIPPED } as const;
-    const issuer = this.registry.setting(clusterId, 'certIssuer') || 'letsencrypt-prod';
+    const issuer = this.registry.setting(clusterId, 'certIssuer');
     const { runtimeClass: tenantClass } = isolationOptionsFor(this.registry, clusterId);
     const env = {
       ...baseEnv,
@@ -202,7 +202,7 @@ export class DoctorService {
       cluster((r) => r.quotas()),
       tenantClass ? cluster((r) => r.runtimeClassExists(tenantClass)) : Promise.resolve(null),
       cluster((r) => r.admission()),
-      cluster((r) => r.clusterIssuer(issuer)),
+      cluster(async (r) => (issuer ? r.clusterIssuer(issuer) : null)),
       cluster((r) => readIsolationFacts(r, { runtimeClass: tenantClass, enforcement }))
     ]);
 

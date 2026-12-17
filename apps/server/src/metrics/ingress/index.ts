@@ -16,9 +16,13 @@ export function configuredAdapter(env: NodeJS.ProcessEnv = process.env): Ingress
   return ingressAdapter((env.INGRESS_METRICS ?? '').trim().toLowerCase());
 }
 
-export function guessedAdapter(env: NodeJS.ProcessEnv = process.env): IngressAdapter {
-  const cls = (env.K8S_INGRESS_CLASS ?? env.INGRESS_CLASS ?? '').toLowerCase();
+export function adapterForIngressClass(ingressClass: string | null | undefined): IngressAdapter {
+  const cls = (ingressClass ?? '').toLowerCase();
   return INGRESS_ADAPTERS.find((a) => cls && a.matchesIngressClass(cls)) ?? INGRESS_ADAPTERS[0];
+}
+
+export function guessedAdapter(env: NodeJS.ProcessEnv = process.env): IngressAdapter {
+  return adapterForIngressClass(env.K8S_INGRESS_CLASS ?? env.INGRESS_CLASS);
 }
 
 export function ingressQueries(id: string, target: IngressTarget): IngressQueries | null {

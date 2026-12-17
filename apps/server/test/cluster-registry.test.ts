@@ -2,9 +2,12 @@ import 'reflect-metadata';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CLUSTER_SETTING_KEYS,
   ClusterRegistryService,
   HOME_CLUSTER,
-  parseMemberKubeConfig
+  MEMBER_SETTING_DEFAULTS,
+  parseMemberKubeConfig,
+  resolveClusterSetting
 } from '../src/kubernetes/cluster-registry.service';
 
 function kubeconfig(user: Record<string, unknown>, cluster: Record<string, unknown> = {}) {
@@ -63,38 +66,130 @@ test('resolves namespaces to their stamped cluster and unknown ones to home', as
   assert.equal(await r.clusterOf(null), HOME_CLUSTER);
 });
 
-test('member clusters do not inherit local settings from the environment', async () => {
-  const prev = { ip: process.env.PUBLIC_EXPOSURE_IP, cls: process.env.K8S_INGRESS_CLASS };
-  process.env.PUBLIC_EXPOSURE_IP = '1.2.3.4';
-  process.env.K8S_INGRESS_CLASS = 'haproxy';
-  try {
-    const now = new Date();
-    const r = registry([
-      { id: 'home', name: 'Home', isDefault: false, status: 'ready', settings: {}, updatedAt: now },
-      {
-        id: 'fra',
-        name: 'Frankfurt',
-        isDefault: true,
-        status: 'ready',
-        kubeconfig: kubeconfig({ token: 't' }),
-        settings: { storageClass: 'longhorn' },
-        updatedAt: now
+const SENTINEL = 'sentinel-from-home-env';
+
+function withSentinelEnv(fn: () => Promise<void>) {
+  return async () => {
+    const saved = new Map<string, string | undefined>();
+    for (const key of CLUSTER_SETTING_KEYS) {
+      const name = ClusterRegistryService.envFor(key);
+      saved.set(name, process.env[name]);
+      process.env[name] = key === 'ciliumEnabled' ? 'true' : `${SENTINEL}-${key}`;
+    }
+    try {
+      await fn();
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
       }
-    ]);
+    }
+  };
+}
+
+function homeAndMember(memberSettings: Record<string, unknown> = {}) {
+  const now = new Date();
+  return registry([
+    { id: 'home', name: 'Home', isDefault: false, status: 'ready', settings: {}, updatedAt: now },
+    {
+      id: 'fra',
+      name: 'Frankfurt',
+      isDefault: true,
+      status: 'ready',
+      kubeconfig: kubeconfig({ token: 't' }),
+      settings: memberSettings,
+      updatedAt: now
+    }
+  ]);
+}
+
+test(
+  'a member never inherits any setting from the home environment',
+  withSentinelEnv(async () => {
+    const r = homeAndMember();
     await r.refresh();
     assert.equal(r.defaultClusterId(), 'fra');
-    assert.equal(r.setting(HOME_CLUSTER, 'publicExposureIp'), '1.2.3.4');
-    assert.equal(r.setting('fra', 'publicExposureIp'), undefined);
-    assert.equal(r.setting('fra', 'ingressClass'), 'haproxy');
-    assert.equal(r.setting('fra', 'storageClass'), 'longhorn');
     assert.ok(r.kc('fra'));
-  } finally {
-    process.env.PUBLIC_EXPOSURE_IP = prev.ip;
-    process.env.K8S_INGRESS_CLASS = prev.cls;
-    if (prev.ip === undefined) delete process.env.PUBLIC_EXPOSURE_IP;
-    if (prev.cls === undefined) delete process.env.K8S_INGRESS_CLASS;
+    for (const key of CLUSTER_SETTING_KEYS) {
+      const value = r.setting('fra', key);
+      assert.equal(value, MEMBER_SETTING_DEFAULTS[key], key);
+      assert.ok(!String(value ?? '').includes(SENTINEL), key);
+    }
+    assert.equal(r.setting('fra', 'ciliumEnabled'), undefined);
+  })
+);
+
+test('member defaults leave classes and the issuer to the cluster', () => {
+  assert.deepEqual(MEMBER_SETTING_DEFAULTS, {
+    ingressNamespaces: 'network',
+    cnpgOperatorNamespace: 'postgresql',
+    publicHttpPort: '80',
+    publicHttpsPort: '443'
+  });
+  for (const key of [
+    'ingressClass',
+    'storageClass',
+    'tenantRuntimeClass',
+    'certIssuer',
+    'ciliumEnabled'
+  ] as const) {
+    assert.equal(resolveClusterSetting('fra', {}, key, {}), undefined, key);
   }
 });
+
+test(
+  "a member's own settings win over its defaults",
+  withSentinelEnv(async () => {
+    const r = homeAndMember({
+      storageClass: 'local-path',
+      ingressClass: 'traefik',
+      publicHttpsPort: 8443,
+      ciliumEnabled: false
+    });
+    await r.refresh();
+    assert.equal(r.setting('fra', 'storageClass'), 'local-path');
+    assert.equal(r.setting('fra', 'ingressClass'), 'traefik');
+    assert.equal(r.setting('fra', 'publicHttpsPort'), '8443');
+    assert.equal(r.setting('fra', 'publicHttpPort'), '80');
+    assert.equal(r.setting('fra', 'ciliumEnabled'), 'false');
+  })
+);
+
+test(
+  'home reads its own setting, then the environment, then the built-in default',
+  withSentinelEnv(async () => {
+    const r = homeAndMember();
+    await r.refresh();
+    for (const key of CLUSTER_SETTING_KEYS) {
+      const expected = key === 'ciliumEnabled' ? 'true' : `${SENTINEL}-${key}`;
+      assert.equal(r.setting(HOME_CLUSTER, key), expected, key);
+    }
+    const bare = {};
+    assert.equal(resolveClusterSetting(HOME_CLUSTER, {}, 'ingressClass', bare), 'haproxy');
+    assert.equal(
+      resolveClusterSetting(HOME_CLUSTER, {}, 'ingressNamespaces', bare),
+      'network,orchard'
+    );
+    assert.equal(resolveClusterSetting(HOME_CLUSTER, {}, 'certIssuer', bare), 'letsencrypt-prod');
+    assert.equal(
+      resolveClusterSetting(HOME_CLUSTER, {}, 'cnpgOperatorNamespace', bare),
+      'postgresql'
+    );
+    for (const key of [
+      'storageClass',
+      'tenantRuntimeClass',
+      'publicHttpPort',
+      'publicHttpsPort',
+      'ciliumEnabled'
+    ] as const) {
+      assert.equal(resolveClusterSetting(HOME_CLUSTER, {}, key, bare), undefined, key);
+    }
+    assert.equal(
+      resolveClusterSetting(HOME_CLUSTER, { storageClass: 'own' }, 'storageClass'),
+      'own'
+    );
+  })
+);
 
 test('a mismatched or disabled cluster has no client', async () => {
   const now = new Date();

@@ -37,7 +37,6 @@ import {
   desiredWildcardTls,
   setPublicPortsResolver,
   OWN_CERT_PREFIX,
-  CERT_CLUSTER_ISSUER,
   type PublicPorts,
   type WildcardDomain
 } from './projects.utils';
@@ -46,16 +45,18 @@ import { InstanceConfigService } from '../instance-config/instance-config.servic
 import { INGRESS } from '../instance-config/instance-config.sections';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
 
-const DEFAULT_INGRESS_CLASS = 'haproxy';
-
 const MEMBER_NAMESPACE_REFRESH_MS = 30_000;
 
 export interface IngressProfile {
   clusterId: string;
-  ingressClass: string;
-  issuer: string;
+  ingressClass: string | undefined;
+  issuer: string | null;
   wildcards: WildcardDomain[];
   ports: PublicPorts;
+}
+
+export function ingressServesTls(profile: IngressProfile, host: string, requested: boolean) {
+  return requested && (!!profile.issuer || !!wildcardTlsSecretFor(host, profile.wildcards));
 }
 
 // "Sign in with Orchard" bounces visitors of a tenant host to the control
@@ -137,7 +138,11 @@ export class IngressService implements OnModuleInit {
       void this.reconcileWildcardTls();
     });
     setPublicPortsResolver((namespace) =>
-      this.portsFor(this.memberNamespaces.get(namespace) ?? HOME_CLUSTER)
+      this.portsFor(
+        this.registry.knownClusterOf(namespace) ??
+          this.memberNamespaces.get(namespace) ??
+          HOME_CLUSTER
+      )
     );
     void this.refreshMemberNamespaces();
     setInterval(() => {
@@ -173,8 +178,8 @@ export class IngressService implements OnModuleInit {
   profileForCluster(clusterId: string): IngressProfile {
     return {
       clusterId,
-      ingressClass: this.registry.setting(clusterId, 'ingressClass') || DEFAULT_INGRESS_CLASS,
-      issuer: this.registry.setting(clusterId, 'certIssuer') || CERT_CLUSTER_ISSUER,
+      ingressClass: this.registry.setting(clusterId, 'ingressClass'),
+      issuer: this.registry.setting(clusterId, 'certIssuer') ?? null,
       wildcards: clusterWildcardDomains(this.registry, clusterId),
       ports: this.portsFor(clusterId)
     };
@@ -611,7 +616,7 @@ export class IngressService implements OnModuleInit {
     const profile = await this.profileFor(deployment.namespace);
     const ingressClassName = profile.ingressClass;
 
-    const tlsEnabled = data.tlsEnabled !== false;
+    const tlsEnabled = ingressServesTls(profile, rawHost, data.tlsEnabled !== false);
     const wildcardSecret = wildcardTlsSecretFor(rawHost, profile.wildcards);
     let tlsSecretName: string | null = null;
     if (tlsEnabled) {
@@ -1141,8 +1146,8 @@ export class IngressService implements OnModuleInit {
       });
     }
 
-    const tlsEnabled = data.tlsEnabled !== false;
     const profile = await this.profileFor(deployment.namespace);
+    const tlsEnabled = ingressServesTls(profile, rawHost, data.tlsEnabled !== false);
     const wildcardSecret = wildcardTlsSecretFor(rawHost, profile.wildcards);
     let tlsSecretName: string | null = null;
     if (tlsEnabled) {
@@ -1292,10 +1297,11 @@ export class IngressService implements OnModuleInit {
   private async redirectIngressSpec(
     project: { slug: string; namespace: string },
     rawHost: string,
-    tlsEnabled: boolean
+    tlsRequested: boolean
   ) {
     await this.k8sNetwork.assertProtectionProxyAvailable(project.namespace);
     const profile = await this.profileFor(project.namespace);
+    const tlsEnabled = ingressServesTls(profile, rawHost, tlsRequested);
     const wildcardSecret = wildcardTlsSecretFor(rawHost, profile.wildcards);
     const tlsSecretName = tlsEnabled
       ? (wildcardSecret ?? `${OWN_CERT_PREFIX}${randomUUID()}`)
@@ -1841,7 +1847,7 @@ export class IngressService implements OnModuleInit {
       return this.projects.getProject(projectId, clerkId, userData);
     }
 
-    const tlsEnabled = data.tlsEnabled !== false;
+    const tlsEnabled = ingressServesTls(profile, rawHost, data.tlsEnabled !== false);
     const wildcardSecret = wildcardTlsSecretFor(rawHost, profile.wildcards);
     let tlsSecretName: string | null = null;
     if (tlsEnabled) {
@@ -2311,8 +2317,8 @@ export class IngressService implements OnModuleInit {
       });
     }
 
-    const tlsEnabled = data.tlsEnabled !== false;
     const profile = await this.profileFor(ingress.namespace);
+    const tlsEnabled = ingressServesTls(profile, rawHost, data.tlsEnabled !== false);
     const wildcardSecret = wildcardTlsSecretFor(rawHost, profile.wildcards);
     let tlsSecretName: string | null = ingress.tlsSecretName;
     if (tlsEnabled) {
@@ -2758,7 +2764,7 @@ export class IngressService implements OnModuleInit {
     const profile = await this.profileFor(ingress.namespace);
     const ingressClassName = profile.ingressClass;
 
-    const tlsEnabled = data.tlsEnabled !== false;
+    const tlsEnabled = ingressServesTls(profile, rawHost, data.tlsEnabled !== false);
     const wildcardSecret = wildcardTlsSecretFor(rawHost, profile.wildcards);
     let tlsSecretName: string | null = ingress.tlsSecretName;
     if (tlsEnabled) {

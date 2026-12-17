@@ -14,7 +14,6 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
 import { LeaderElectionService } from '../events/leader-election.service';
-import { tenantRuntimeClassName } from '../kubernetes/trusted-images';
 import {
   PSQL_CONTAINER,
   PSQL_DATABASE_LABEL,
@@ -185,7 +184,7 @@ export class DatabaseShellService {
         image: this.databases.postgresImageFor(database.pgMajor),
         databaseId: database.id,
         userId: user.id,
-        runtimeClassName: tenantRuntimeClassName(),
+        runtimeClassName: await this.clusters.settingFor(namespace, 'tenantRuntimeClass'),
         ttlSeconds
       })
     );

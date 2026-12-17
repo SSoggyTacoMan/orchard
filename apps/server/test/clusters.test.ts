@@ -264,6 +264,17 @@ test('settings are limited to known keys with the right types', () => {
       bad
     );
   }
+  assert.deepEqual(
+    mergeClusterSettings({}, { ingressNamespaces: ' Kube-System , traefik ,' }).settings,
+    { ingressNamespaces: 'kube-system,traefik' }
+  );
+  for (const bad of [',', 'kube_system', 'a/b', '-x']) {
+    assert.throws(
+      () => mergeClusterSettings({}, { ingressNamespaces: bad }),
+      BadRequestException,
+      bad
+    );
+  }
 });
 
 test('connecting a cluster stores the kubeconfig encrypted and never returns it', async () => {

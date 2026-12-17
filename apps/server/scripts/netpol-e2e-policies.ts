@@ -2,7 +2,8 @@ import { KubernetesService } from '../src/kubernetes/kubernetes.service';
 import {
   cnpgOperatorNamespace,
   databasePlatformPolicy,
-  tenantDenyPolicy
+  tenantDenyPolicy,
+  tenantIngressNamespaces
 } from '../src/kubernetes/security-policies';
 
 async function main() {
@@ -15,7 +16,10 @@ async function main() {
 
   const withoutCilium = !(await kube.isCiliumAvailable());
   const items: object[] = [
-    tenantDenyPolicy(namespace, { clusterExcepts: await kube.clusterExceptCidrs() })
+    tenantDenyPolicy(namespace, {
+      clusterExcepts: await kube.clusterExceptCidrs(),
+      ingressNamespaces: tenantIngressNamespaces()
+    })
   ];
   if (mode === 'full') {
     items.push(

@@ -42,6 +42,7 @@ const DOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const DNS_SUBDOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/;
+const NAMESPACE_PATTERN = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 const PATTERN_SETTINGS: Partial<Record<keyof ClusterSettings, { pattern: RegExp; hint: string }>> =
   {
     publicDeploymentDomain: {
@@ -145,6 +146,18 @@ function normalizeSetting(key: keyof ClusterSettings, value: unknown): unknown {
   if (!trimmed) return undefined;
   if (trimmed.length > MAX_SETTING_LENGTH) {
     throw new BadRequestException(`${key} must be at most ${MAX_SETTING_LENGTH} characters`);
+  }
+  if (key === 'ingressNamespaces') {
+    const names = trimmed
+      .split(',')
+      .map((n) => n.trim().toLowerCase())
+      .filter(Boolean);
+    if (!names.length || !names.every((n) => NAMESPACE_PATTERN.test(n))) {
+      throw new BadRequestException(
+        `${key} must be a comma-separated list of namespace names such as network,kube-system`
+      );
+    }
+    return names.join(',');
   }
   const shaped = PATTERN_SETTINGS[key];
   if (shaped) {
