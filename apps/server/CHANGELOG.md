@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.102.0](https://github.com/hackclub/orchard/compare/server/v2.101.2...server/v2.102.0) (2026-12-17)
+
+
+### Features
+
+* **server:** route vercel traffic by its public domain ([ec11ec5](https://github.com/hackclub/orchard/commit/ec11ec52d8685a02ba50431b6307150d46e003fb))
+
+
+### Bug Fixes
+
+* **server:** clearer copy when the other provider is in use ([db483cf](https://github.com/hackclub/orchard/commit/db483cf4a7f1620f9b5203eb4e8069fffea7d17a))
+
 ## [2.101.2](https://github.com/hackclub/orchard/compare/server/v2.101.1...server/v2.101.2) (2026-12-17)
 
 

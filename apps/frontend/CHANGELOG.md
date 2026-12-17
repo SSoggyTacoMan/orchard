@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.94.1](https://github.com/hackclub/orchard/compare/frontend/v1.94.0...frontend/v1.94.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **server:** clearer copy when the other provider is in use ([db483cf](https://github.com/hackclub/orchard/commit/db483cf4a7f1620f9b5203eb4e8069fffea7d17a))
+
 ## [1.94.0](https://github.com/hackclub/orchard/compare/frontend/v1.93.1...frontend/v1.94.0) (2026-12-17)
 
 
