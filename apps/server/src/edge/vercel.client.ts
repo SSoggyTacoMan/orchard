@@ -10,6 +10,7 @@ export const VERCEL_PROJECT_PREFIX = 'orchard-edge-';
 export const VERCEL_TOKEN_ENV = 'ORCHARD_ORIGIN_TOKEN';
 export const VERCEL_HEADER = 'x-orchard-origin';
 export const VERCEL_HOST_HEADER = 'x-orchard-host';
+export const VERCEL_CACHE_HEADER = 'x-vercel-enable-rewrite-caching';
 export const VERCEL_CNAME = 'cname.vercel-dns.com';
 
 export class VercelApiError extends Error {
@@ -54,6 +55,7 @@ export function vercelConfig(destinationHost: string, hosts: string[]): string {
     src: '/(.*)',
     has: [{ type: 'host', value: host }],
     dest: `https://${destinationHost}/$1`,
+    headers: { [VERCEL_CACHE_HEADER]: '0' },
     transforms: [
       {
         type: 'request.headers',

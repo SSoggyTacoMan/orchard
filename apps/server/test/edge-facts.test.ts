@@ -403,6 +403,7 @@ test('vercel.json routes each public domain with the env token and its own host'
   const www = parsed.routes[1];
   assert.deepEqual(www.has, [{ type: 'host', value: 'www.example.com' }]);
   assert.equal(www.dest, 'https://app.k.hackclub.dev/$1');
+  assert.deepEqual(www.headers, { 'x-vercel-enable-rewrite-caching': '0' });
   assert.deepEqual(www.transforms, [
     {
       type: 'request.headers',

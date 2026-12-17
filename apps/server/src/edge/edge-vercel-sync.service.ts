@@ -10,7 +10,7 @@ import {
   VercelApiError,
   VERCEL_CNAME,
   VERCEL_PROJECT_PREFIX,
-  vercelHosts,
+  vercelConfig,
   type VercelDomain,
   type VercelDomainConfig
 } from './vercel.client';
@@ -71,7 +71,7 @@ export function tenantMessage(e: unknown): string {
 
 export function deployedHash(originHost: string, tokenHash: string, hosts: string[]): string {
   return createHash('sha256')
-    .update(`${normalizeHost(originHost)}\0${tokenHash}\0${vercelHosts(hosts).join(',')}`)
+    .update(`${tokenHash}\0${vercelConfig(normalizeHost(originHost), hosts)}`)
     .digest('hex');
 }
 
