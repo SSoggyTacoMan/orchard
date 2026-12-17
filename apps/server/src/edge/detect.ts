@@ -38,6 +38,12 @@ export function normalizeHost(host: string): string {
   return host.trim().toLowerCase().replace(/\.$/, '');
 }
 
+const PLAIN_HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
+
+export function isPlainHost(host: string): boolean {
+  return PLAIN_HOST.test(host);
+}
+
 function canonicalIp(value: string): string {
   try {
     return ipaddr.process(value).toString();

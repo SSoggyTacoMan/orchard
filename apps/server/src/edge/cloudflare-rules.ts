@@ -1,4 +1,4 @@
-import { normalizeHost } from './detect';
+import { isPlainHost, normalizeHost } from './detect';
 import type { EdgePresets, RateLimitTier } from './edge.types';
 
 export const ORCHARD_RULE_PREFIX = 'orchard_';
@@ -57,9 +57,7 @@ export function buildCloudflareRules(apps: AppRules[], killSwitch: boolean): Bui
   const custom: RuleSpec[] = [];
   const ratelimit: RuleSpec[] = [];
   for (const app of apps) {
-    const hosts = [
-      ...new Set(app.hosts.map(normalizeHost).filter((h) => h && !h.includes('*')))
-    ].sort();
+    const hosts = [...new Set(app.hosts.map(normalizeHost).filter(isPlainHost))].sort();
     if (hosts.length === 0) continue;
     const p = app.presets;
     const where = scope(hosts, p.ipAllow);

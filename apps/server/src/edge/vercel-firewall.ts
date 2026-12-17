@@ -1,4 +1,4 @@
-import { normalizeHost } from './detect';
+import { isPlainHost, normalizeHost } from './detect';
 import type { EdgePresets } from './edge.types';
 import { RATE_LIMITS } from './cloudflare-rules';
 
@@ -44,7 +44,7 @@ export function buildVercelFirewall(
   presets: EdgePresets,
   killSwitch: boolean
 ): VercelFirewall {
-  const live = [...new Set(hosts.map(normalizeHost).filter((h) => h && !h.includes('*')))].sort();
+  const live = [...new Set(hosts.map(normalizeHost).filter(isPlainHost))].sort();
   const on = !killSwitch && live.length > 0;
   const base: VercelCondition[] = [{ type: 'host', op: 'inc', value: live }];
   if (presets.ipAllow.length > 0) {

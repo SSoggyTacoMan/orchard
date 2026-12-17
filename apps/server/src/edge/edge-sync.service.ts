@@ -11,7 +11,7 @@ import { ApplyExecutorService } from '../apply/apply-executor.service';
 import { KubernetesService } from '../kubernetes/kubernetes.service';
 import { gauge } from '../analytics/datadog';
 import { CloudflareEdge } from './cloudflare-edge';
-import { normalizeHost } from './detect';
+import { isPlainHost, normalizeHost } from './detect';
 import {
   decideGate,
   GATE_KEYS,
@@ -97,8 +97,9 @@ export function dnsLeftCloudflare(row: { detectedPath: string | null; status: st
 }
 
 function liveHost(row: Row): string | null {
-  if (normalizeHost(row.ingress.host) !== normalizeHost(row.host)) return null;
-  return normalizeHost(row.host);
+  const host = normalizeHost(row.host);
+  if (normalizeHost(row.ingress.host) !== host || !isPlainHost(host)) return null;
+  return host;
 }
 
 @Injectable()
@@ -405,9 +406,12 @@ export class EdgeSyncService implements OnModuleInit {
         await this.cf.applyRulePlan(phase, planRules(current.rules, rules), current.rulesetId);
       }
     } catch (e) {
+      this.logger.warn(`edge cloudflare rules failed: ${(e as Error).message}`);
       await this.prisma.edgeSettings.updateMany({
         where: { deploymentId: { in: ids } },
-        data: { applyError: (e as Error).message }
+        data: {
+          applyError: "Couldn't apply the rules on Cloudflare. Your instance admin can see why."
+        }
       });
       throw e;
     }

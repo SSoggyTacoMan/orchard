@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { CLOUDFLARE_RANGES } from '../auth/client-ip';
-import { normalizeHost } from './detect';
+import { isPlainHost, normalizeHost } from './detect';
 import type { EdgeProvider, LockMode } from './edge.types';
 
 export const GATE_KEYS = [
@@ -56,7 +56,7 @@ export function renderGate(rows: GateRow[], vercel: GateVercel[], killSwitch: bo
 
   for (const row of rows) {
     const host = normalizeHost(row.host);
-    if (!host || host.includes('*')) continue;
+    if (!isPlainHost(host)) continue;
     if (row.provider === 'cloudflare' && row.appliedProvider === 'cloudflare') {
       place(host, row.lockMode, lockCf, observeCf);
     }
@@ -64,10 +64,10 @@ export function renderGate(rows: GateRow[], vercel: GateVercel[], killSwitch: bo
 
   for (const project of vercel) {
     const origin = normalizeHost(project.originHost);
-    if (!origin || origin.includes('*') || !HASH.test(project.tokenHash)) continue;
+    if (!isPlainHost(origin) || !HASH.test(project.tokenHash)) continue;
     const domains = project.domains
       .map((d) => ({ host: normalizeHost(d.host), lockMode: d.lockMode }))
-      .filter((d) => d.host && !d.host.includes('*'));
+      .filter((d) => isPlainHost(d.host));
     if (domains.length === 0) continue;
     vercelMap.set(origin, project.tokenHash);
     vercelHosts.add(origin);

@@ -84,12 +84,24 @@ test('vercel needs a connection, your own domain and a direct Orchard origin', (
     providerOptions(facts(), haproxy, { ...ready, vercelOrigin: false }).vercel.blockedReason,
     REASONS.vercelNoOrigin
   );
-  for (const path of ['direct', 'elsewhere', 'unresolved', 'vercel'] as const) {
-    assert.equal(
-      providerOptions(facts({ path, origin: 'other' }), haproxy, ready).vercel.allowed,
-      true
-    );
+  for (const path of ['direct', 'unresolved'] as const) {
+    assert.equal(providerOptions(facts({ path }), haproxy, ready).vercel.allowed, true);
   }
+});
+
+test('malicious tenant: vercel is refused on a domain the tenant does not point at Orchard', () => {
+  for (const path of ['elsewhere', 'vercel', 'unknown'] as const) {
+    const option = providerOptions(facts({ path, origin: 'other' }), haproxy, ready).vercel;
+    assert.equal(option.allowed, false, path);
+  }
+  assert.equal(
+    providerOptions(facts({ path: 'vercel', origin: 'vercel', seenVercel: true }), haproxy, {
+      ...ready,
+      current: 'vercel'
+    }).vercel.allowed,
+    true,
+    'a domain already on Vercel keeps its own provider'
+  );
 });
 
 test('the gate must support the provider', () => {
@@ -110,28 +122,26 @@ test('cloudflare needs a connected, enabled instance and a supported kind', () =
   );
 });
 
-test('cloudflare on a host that is not Orchard needs an explicit risk confirmation', () => {
-  const other = facts({ path: 'cloudflare', origin: 'other', seenCloudflare: true, kind: 'zone' });
-  const options = providerOptions(other, haproxy, ready);
-  assert.equal(options.cloudflare.allowed, true);
-  assert.equal(options.cloudflare.riskReason, REASONS.riskOther);
-
-  const refused = checkProviderChange(
-    { provider: 'cloudflare', acceptRisk: false },
-    options,
-    other
-  );
-  assert.deepEqual(refused, { ok: false, status: 409, reason: REASONS.riskOther, needsRisk: true });
-
-  const accepted = checkProviderChange(
-    { provider: 'cloudflare', acceptRisk: true },
-    options,
-    other
-  );
-  assert.deepEqual(accepted, { ok: true, riskOrigin: 'other' });
-
-  const unknown = facts({ path: 'cloudflare', origin: 'unknown', kind: 'zone' });
-  assert.equal(providerOptions(unknown, haproxy, ready).cloudflare.riskReason, REASONS.riskUnknown);
+test('malicious tenant: cloudflare is refused on any domain whose DNS does not point at Orchard', () => {
+  const cases: Partial<DomainFacts>[] = [
+    { path: 'cloudflare', origin: 'other', seenCloudflare: true, kind: 'zone' },
+    { path: 'cloudflare', origin: 'unknown', seenCloudflare: true, kind: 'zone' },
+    { path: 'elsewhere', origin: 'other', kind: 'zone' },
+    { path: 'unresolved', origin: 'unknown', kind: 'zone' },
+    { path: 'elsewhere', origin: 'other', kind: 'saas' },
+    { path: 'unknown', origin: 'unknown', kind: 'saas' }
+  ];
+  for (const c of cases) {
+    const f = facts(c);
+    const options = providerOptions(f, haproxy, ready);
+    assert.equal(options.cloudflare.allowed, false, JSON.stringify(c));
+    assert.equal(options.cloudflare.blockedReason, REASONS.notOrchard);
+    assert.equal(
+      checkProviderChange({ provider: 'cloudflare', acceptRisk: true }, options, f).ok,
+      false,
+      "no risk acceptance can route someone else's traffic to Orchard"
+    );
+  }
 });
 
 test('cloudflare on an Orchard host or one that does not resolve yet needs no confirmation', () => {
@@ -188,26 +198,18 @@ test('drift: stacking always moves the domain back to direct', () => {
   );
 });
 
-test('drift: a cloudflare host that moves away from Orchard is reverted unless that exact origin was accepted', () => {
-  const movedToOther = facts({ path: 'cloudflare', origin: 'other', kind: 'zone' });
-  assert.equal(
-    driftToDirect({
-      provider: 'cloudflare',
-      riskOrigin: null,
-      facts: movedToOther,
-      definitive: true
-    }),
-    'dns_moved'
-  );
-  assert.equal(
-    driftToDirect({
-      provider: 'cloudflare',
-      riskOrigin: 'other',
-      facts: movedToOther,
-      definitive: true
-    }),
-    null
-  );
+test('drift: a cloudflare host that moves away from Orchard is always reverted', () => {
+  for (const riskOrigin of [null, 'other'] as const) {
+    assert.equal(
+      driftToDirect({
+        provider: 'cloudflare',
+        riskOrigin,
+        facts: facts({ path: 'cloudflare', origin: 'other', kind: 'zone' }),
+        definitive: true
+      }),
+      'dns_moved'
+    );
+  }
   assert.equal(
     driftToDirect({
       provider: 'cloudflare',
@@ -221,10 +223,19 @@ test('drift: a cloudflare host that moves away from Orchard is reverted unless t
     driftToDirect({
       provider: 'cloudflare',
       riskOrigin: null,
-      facts: facts({ path: 'unresolved', origin: 'unknown' }),
+      facts: facts({ path: 'unresolved', origin: 'unknown', kind: 'saas' }),
       definitive: true
     }),
     null
+  );
+  assert.equal(
+    driftToDirect({
+      provider: 'cloudflare',
+      riskOrigin: null,
+      facts: facts({ path: 'unresolved', origin: 'unknown', kind: 'zone' }),
+      definitive: true
+    }),
+    'dns_moved'
   );
 });
 

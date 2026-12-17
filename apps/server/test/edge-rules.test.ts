@@ -210,3 +210,23 @@ test('vercel: kill switch or no live hosts turns every rule and managed ruleset 
   assert.deepEqual(paused.rules, []);
   assert.equal(paused.managedRules.owasp.active, false);
 });
+
+test('hostile hostnames never reach Cloudflare expressions or Vercel rules', () => {
+  const built = buildCloudflareRules(
+    [
+      {
+        deploymentId: DEP,
+        hosts: ['ok.example.com', 'x"} or true or {"y.com', 'a b.com'],
+        presets: presets({ attackMode: true })
+      }
+    ],
+    false
+  );
+  assert.equal(built.custom[0].expression, '(http.host in {"ok.example.com"})');
+  const fw = buildVercelFirewall(
+    ['ok.example.com', 'x"y.com'],
+    presets({ attackMode: true }),
+    false
+  );
+  assert.deepEqual(fw.rules[0].conditionGroup[0].conditions[0].value, ['ok.example.com']);
+});

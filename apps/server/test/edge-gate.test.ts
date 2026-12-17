@@ -254,3 +254,28 @@ test('decisions: same is a no-op, first and loosen apply now, additions batch an
     { apply: false, reason: 'capped' }
   );
 });
+
+test('hostile hostnames never reach pattern files', () => {
+  const evil = [
+    'a.example.com\nlock.example.com',
+    'a b.example.com',
+    '-x.example.com',
+    'x..example.com',
+    '*.example.com',
+    ''
+  ];
+  const data = renderGate(
+    evil.map((host) =>
+      row({ host, provider: 'cloudflare', appliedProvider: 'cloudflare', lockMode: 'enforce' })
+    ),
+    [
+      project({
+        originHost: 'origin.example.com\nevil',
+        domains: [{ host: 'ok.example.com', lockMode: 'enforce' }]
+      })
+    ],
+    false
+  );
+  assert.equal(data['lock-cloudflare'], '');
+  assert.equal(data['vercel.map'], '');
+});

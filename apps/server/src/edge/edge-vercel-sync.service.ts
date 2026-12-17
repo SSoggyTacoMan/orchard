@@ -4,9 +4,10 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
 import { gauge } from '../analytics/datadog';
-import { normalizeHost } from './detect';
+import { isPlainHost, normalizeHost } from './detect';
 import {
   EdgeVercelClient,
+  VercelApiError,
   VERCEL_CNAME,
   VERCEL_PROJECT_PREFIX,
   type VercelDomain,
@@ -53,6 +54,18 @@ export function domainRecords(
     if (v.type === 'TXT') out.push({ type: 'TXT', name: normalizeHost(v.domain), value: v.value });
   }
   return out;
+}
+
+export const NO_ORIGIN = 'Needs an Orchard domain that skips Cloudflare.';
+const DOMAIN_TAKEN = 'This domain is already on another Vercel project.';
+const VERCEL_FAILED = "Couldn't set up Vercel. Your instance admin can see why.";
+
+export function tenantMessage(e: unknown): string {
+  if (e instanceof Error && e.message === NO_ORIGIN) return NO_ORIGIN;
+  if (e instanceof VercelApiError) {
+    if (e.code === 'domain_already_in_use' || e.code === 'domain_taken') return DOMAIN_TAKEN;
+  }
+  return VERCEL_FAILED;
 }
 
 export function deployedHash(originHost: string, tokenHash: string): string {
@@ -153,7 +166,7 @@ export class EdgeVercelSync {
       if (settings) {
         await this.prisma.edgeSettings.update({
           where: { deploymentId },
-          data: { applyError: (e as Error).message }
+          data: { applyError: tenantMessage(e) }
         });
       }
       throw e;
@@ -197,6 +210,7 @@ export class EdgeVercelSync {
     const byDeployment = new Map<string, Row[]>();
     for (const row of rows) {
       if (normalizeHost(row.ingress.host) !== normalizeHost(row.host)) continue;
+      if (!isPlainHost(normalizeHost(row.host))) continue;
       const deploymentId = deploymentOf(row);
       if (!deploymentId) continue;
       const list = byDeployment.get(deploymentId) ?? [];
@@ -217,7 +231,7 @@ export class EdgeVercelSync {
           where: { deploymentId },
           data: { status: 'error', error: message }
         });
-        await this.fail(domains, message);
+        await this.fail(domains, tenantMessage(e));
         changed.push(...domains.map((d) => d.ingress));
       }
     }
@@ -241,7 +255,7 @@ export class EdgeVercelSync {
   ): Promise<EdgeEventTarget[]> {
     const existing = await this.prisma.edgeVercelProject.findUnique({ where: { deploymentId } });
     const origin = await this.originFor(deploymentId, existing?.originHost ?? null);
-    if (!origin) throw new Error('Needs an Orchard domain that skips Cloudflare.');
+    if (!origin) throw new Error(NO_ORIGIN);
 
     const project = await this.vercel.ensureProject(vercelProjectName(deploymentId));
     if (!existing?.projectId) await this.vercel.makePublic(project.id);

@@ -18,11 +18,13 @@ import {
 import { wildcardCandidates, originRuleExpression } from '../src/edge/cloudflare-edge';
 import { probeTarget } from '../src/edge/edge-probe.service';
 import { firstPem, parseLeaf } from '../src/edge/edge-sync.service';
-import { vercelConfig } from '../src/edge/vercel.client';
+import { VercelApiError, vercelConfig } from '../src/edge/vercel.client';
 import {
+  NO_ORIGIN,
   deployedHash,
   domainRecords,
   isApex,
+  tenantMessage,
   vercelProjectName
 } from '../src/edge/edge-vercel-sync.service';
 
@@ -511,4 +513,22 @@ test('leaf parsing: first certificate only, refuses CAs and missing keys', () =>
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('tenants never see raw Vercel errors', () => {
+  assert.equal(tenantMessage(new Error(NO_ORIGIN)), NO_ORIGIN);
+  assert.equal(
+    tenantMessage(
+      new VercelApiError(
+        409,
+        'The domain a.example.com is already assigned to project hq-site',
+        'domain_already_in_use'
+      )
+    ),
+    'This domain is already on another Vercel project.'
+  );
+  const generic = tenantMessage(
+    new VercelApiError(500, 'team hackclub quota exceeded for project orchard-edge-123')
+  );
+  assert.ok(!generic.includes('hackclub') && !generic.includes('orchard-edge'));
 });
