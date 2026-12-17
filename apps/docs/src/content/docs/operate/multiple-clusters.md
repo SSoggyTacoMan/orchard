@@ -49,10 +49,11 @@ On the member cluster, install the same prerequisites as for the home cluster:
 ## Connect a member cluster
 
 1. Go to **Instance admin** > **Clusters**, and choose an id for the cluster, such as `fra`. The id cannot change later.
-2. On the member cluster, install the `orchard-member` Helm chart from `infra/charts/orchard-member` with that id. Install it in the namespace that Orchard runs in on the home cluster, `orchard` by default.
+2. On the member cluster, install the `orchard-member` Helm chart with that id, at the same version as the home cluster's `orchard` chart. Install it in the namespace that Orchard runs in on the home cluster, `orchard` by default.
 
    ```bash
-   helm install orchard-member ./infra/charts/orchard-member \
+   helm install orchard-member oci://ghcr.io/hackclub/orchard/charts/orchard-member \
+     --version <ORCHARD_VERSION> \
      --namespace orchard \
      --set clusterId=fra \
      --set tenant.ingressClass=<INGRESS_CLASS> \

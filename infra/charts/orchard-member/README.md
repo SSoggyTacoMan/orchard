@@ -51,7 +51,8 @@ Network paths:
 2. Install the chart into the namespace that Orchard runs in on the home cluster (`orchard` by default):
 
    ```bash
-   helm install orchard-member ./infra/charts/orchard-member \
+   helm install orchard-member oci://ghcr.io/hackclub/orchard/charts/orchard-member \
+     --version <ORCHARD_VERSION> \
      --namespace orchard \
      --set clusterId=fra \
      --set tenant.ingressClass=traefik \
