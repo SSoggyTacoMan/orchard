@@ -1,12 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { LeaderElectionService } from '../events/leader-election.service';
 import { EdgeService } from './edge.service';
 
 export const EDGE_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+export const EDGE_REFRESH_ON_LEAD_MS = 15 * 1000;
 
 @Injectable()
-export class EdgeRefreshService {
+export class EdgeRefreshService implements OnModuleInit {
   private readonly logger = new Logger(EdgeRefreshService.name);
 
   private running = false;
@@ -15,6 +16,14 @@ export class EdgeRefreshService {
     private readonly edge: EdgeService,
     private readonly leader: LeaderElectionService
   ) {}
+
+  onModuleInit(): void {
+    this.leader.onAcquired(() => {
+      setTimeout(() => {
+        this.tick().catch(() => undefined);
+      }, EDGE_REFRESH_ON_LEAD_MS).unref();
+    });
+  }
 
   @Interval(EDGE_REFRESH_INTERVAL_MS)
   async tick(): Promise<void> {

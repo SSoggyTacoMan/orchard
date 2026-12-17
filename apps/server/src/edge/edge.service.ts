@@ -129,7 +129,8 @@ function rowFacts(row: EdgeHostname | null, kind: EdgeKind): DomainFacts {
     origin: row?.detectedOrigin ?? 'unknown',
     seenCloudflare: row?.seenCloudflare ?? false,
     seenVercel: row?.seenVercel ?? false,
-    kind
+    kind,
+    checked: !!row?.checkedAt
   };
 }
 

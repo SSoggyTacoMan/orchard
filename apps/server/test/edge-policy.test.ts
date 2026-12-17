@@ -327,3 +327,17 @@ test('locks: off always works, observe needs the provider applied, enforce needs
     REASONS.gateNoMtls
   );
 });
+
+test('a domain that was never checked says so instead of claiming it is not at Orchard', () => {
+  const f = facts({ path: 'unknown', origin: 'unknown', kind: 'zone', checked: false });
+  const options = providerOptions(f, haproxy, ready);
+  assert.deepEqual(options.cloudflare, {
+    allowed: false,
+    blockedReason: REASONS.notChecked,
+    riskReason: null
+  });
+  assert.equal(options.vercel.blockedReason, REASONS.notChecked);
+  assert.equal(options.direct.allowed, true);
+  const current = providerOptions(f, haproxy, { ...ready, current: 'cloudflare' });
+  assert.equal(current.cloudflare.allowed, true);
+});
