@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException
 } from '@nestjs/common';
-import type { Cluster } from '@prisma/client';
+import type { Cluster, Prisma } from '@prisma/client';
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../prisma/prisma.service';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
@@ -12,6 +12,7 @@ import { AuditService } from '../audit/audit.service';
 import {
   ClusterRegistryService,
   HOME_CLUSTER,
+  credentialFingerprint,
   parseMemberKubeConfig,
   type ClusterSettings
 } from '../kubernetes/cluster-registry.service';
@@ -23,6 +24,7 @@ import {
 } from './cluster-probe.service';
 import { ClusterHealthService, nextClusterState } from './cluster-health.service';
 import { isPlaceableRow, placeabilityError } from './cluster-placement';
+import { effectiveRegistryProject, registryProjectClash } from '../docker/registry-project';
 import {
   ClusterView,
   CreateClusterBody,
@@ -35,6 +37,8 @@ import {
 } from './dto/cluster.dto';
 
 type Counts = ClusterView['counts'];
+
+type SettingsTx = Pick<Prisma.TransactionClient, 'cluster' | 'environment' | '$queryRaw'>;
 
 function tally(rows: { clusterId: string; _count: { _all: number } }[]): Map<string, number> {
   return new Map(rows.map((r) => [r.clusterId, r._count._all]));
@@ -196,27 +200,42 @@ export class ClustersService {
     }
     const { kc, identity, apiServer } = await this.connect(raw);
     await this.assertNotConnected(identity.kubeSystemUid, null);
+    const kubeconfig = this.crypto.encrypt(raw);
     const state = nextClusterState(
       { id, kubeSystemUid: null, kubernetesVersion: null },
-      { ok: true, identity, isolation: await this.health.isolationOf(id, kc, settings) }
+      {
+        ok: true,
+        identity,
+        isolation: await this.health.isolationOf(id, kc, settings, {
+          subject: {
+            clusterId: id,
+            kubeSystemUid: identity.kubeSystemUid,
+            credential: credentialFingerprint(kubeconfig)
+          },
+          mode: 'read'
+        })
+      }
     );
     let row: Cluster;
     try {
-      row = await this.prisma.cluster.create({
-        data: {
-          id,
-          name,
-          isDefault: false,
-          auth: 'kubeconfig',
-          apiServer,
-          kubeconfig: this.crypto.encrypt(raw),
-          kubeSystemUid: state.kubeSystemUid,
-          kubernetesVersion: state.kubernetesVersion,
-          status: state.status,
-          statusMessage: state.statusMessage,
-          lastSeenAt: new Date(),
-          settings: settings as any
-        }
+      row = await this.prisma.$transaction(async (tx) => {
+        await this.guardRegistryProject(tx, id, null, settings);
+        return tx.cluster.create({
+          data: {
+            id,
+            name,
+            isDefault: false,
+            auth: 'kubeconfig',
+            apiServer,
+            kubeconfig,
+            kubeSystemUid: state.kubeSystemUid,
+            kubernetesVersion: state.kubernetesVersion,
+            status: state.status,
+            statusMessage: state.statusMessage,
+            lastSeenAt: new Date(),
+            settings: settings as any
+          }
+        });
       });
     } catch (err: any) {
       if (err?.code === 'P2002')
@@ -273,17 +292,26 @@ export class ClustersService {
         throw new BadRequestException('This kubeconfig points at a different cluster');
       }
       await this.assertNotConnected(identity.kubeSystemUid, row.id);
+      const kubeconfig = this.crypto.encrypt(raw);
       const state = nextClusterState(row, {
         ok: true,
         identity,
         isolation: await this.health.isolationOf(
           row.id,
           kc,
-          (data.settings ?? row.settings ?? {}) as ClusterSettings
+          (data.settings ?? row.settings ?? {}) as ClusterSettings,
+          {
+            subject: {
+              clusterId: row.id,
+              kubeSystemUid: identity.kubeSystemUid,
+              credential: credentialFingerprint(kubeconfig)
+            },
+            mode: 'read'
+          }
         )
       });
       Object.assign(data, {
-        kubeconfig: this.crypto.encrypt(raw),
+        kubeconfig,
         apiServer,
         kubeSystemUid: state.kubeSystemUid,
         kubernetesVersion: state.kubernetesVersion,
@@ -295,8 +323,29 @@ export class ClustersService {
       meta.kubeconfigReplaced = true;
     }
     if (!Object.keys(data).length) return this.view(row);
-    const updated = await this.prisma.cluster.update({ where: { id: row.id }, data: data as any });
+    const projectTouched =
+      data.settings !== undefined && (meta.settingsChanged ?? []).includes('registryProject');
+    let updated = projectTouched
+      ? await this.prisma.$transaction(async (tx) => {
+          await this.guardRegistryProject(
+            tx,
+            row.id,
+            (row.settings ?? {}) as ClusterSettings,
+            data.settings as ClusterSettings
+          );
+          return tx.cluster.update({ where: { id: row.id }, data: data as any });
+        })
+      : await this.prisma.cluster.update({ where: { id: row.id }, data: data as any });
     await this.registry.refresh();
+    if (
+      projectTouched &&
+      updated.id !== HOME_CLUSTER &&
+      updated.status !== 'disabled' &&
+      updated.status !== 'mismatch'
+    ) {
+      updated = await this.health.check(updated);
+      await this.registry.refresh();
+    }
     void this.audit.log({
       action: 'cluster.updated',
       actorUserId,
@@ -306,6 +355,38 @@ export class ClustersService {
       metadata: meta
     });
     return this.view(updated);
+  }
+
+  private async guardRegistryProject(
+    tx: SettingsTx,
+    clusterId: string,
+    current: ClusterSettings | null,
+    next: ClusterSettings
+  ): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM clusters ORDER BY id FOR UPDATE`;
+    const locked = current
+      ? ((await tx.cluster.findUnique({ where: { id: clusterId }, select: { settings: true } }))
+          ?.settings as ClusterSettings | null | undefined)
+      : null;
+    const before = current ? effectiveRegistryProject(clusterId, locked ?? current) : null;
+    const after = effectiveRegistryProject(clusterId, next);
+    if (current && before === after) return;
+    if (before !== null) {
+      const environments = await tx.environment.count({ where: { clusterId } });
+      if (environments > 0) {
+        throw new ConflictException(
+          `This cluster runs ${environments} environment${environments === 1 ? '' : 's'} whose images live in the registry project ${before}. Changing the registry project would stop their pods from pulling their images, so it can't change while environments run on this cluster.`
+        );
+      }
+    }
+    if (!after) return;
+    const others = await tx.cluster.findMany({ select: { id: true, name: true, settings: true } });
+    const clash = registryProjectClash(
+      clusterId,
+      after,
+      others.map((o) => ({ ...o, settings: o.settings as ClusterSettings | null }))
+    );
+    if (clash) throw new ConflictException(clash);
   }
 
   async makeDefault(id: string, actorUserId: string | null): Promise<ClusterView> {
@@ -318,14 +399,22 @@ export class ClustersService {
           status: string;
           status_message: string | null;
           is_default: boolean;
+          settings: unknown;
         }[]
-      >`SELECT id, name, status, status_message, is_default FROM clusters ORDER BY id FOR UPDATE`;
+      >`SELECT id, name, status, status_message, is_default, settings FROM clusters ORDER BY id FOR UPDATE`;
       const target = locked.find((r) => r.id === id);
       if (!target) throw new NotFoundException('Cluster not found');
       const previous = locked.filter((r) => r.is_default && r.id !== id).map((r) => r.id);
-      if (!isPlaceableRow({ id: target.id, status: target.status }, homeConnected)) {
+      const placement = {
+        id: target.id,
+        name: target.name,
+        status: target.status,
+        statusMessage: target.status_message,
+        settings: target.settings
+      };
+      if (!isPlaceableRow(placement, homeConnected)) {
         throw new ConflictException(
-          `${placeabilityError({ name: target.name, status: target.status, statusMessage: target.status_message })} It can't be the default until it is ready.`
+          `${placeabilityError(placement)} It can't be the default until it is ready.`
         );
       }
       await tx.cluster.updateMany({
@@ -421,7 +510,7 @@ export class ClustersService {
         environments ? `${environments} environment${environments === 1 ? '' : 's'}` : null
       ].filter(Boolean);
       throw new ConflictException(
-        `${row.name} still has ${parts.join(' and ')} on it. Move or delete them before removing the cluster.`
+        `${row.name} still has ${parts.join(' and ')} on it. Delete them, or empty the organizations, before removing the cluster.`
       );
     }
     try {
@@ -429,7 +518,7 @@ export class ClustersService {
     } catch (err: any) {
       if (err?.code === 'P2003') {
         throw new ConflictException(
-          `${row.name} is still in use. Move or delete what runs on it before removing the cluster.`
+          `${row.name} is still in use. Delete what runs on it before removing the cluster.`
         );
       }
       throw err;

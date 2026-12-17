@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ingressTlsEnabled } from '../projects/projects.utils';
 import { isMutableImageTag } from '../kubernetes/trusted-images';
@@ -7,6 +7,8 @@ import {
   type ImageScannerChoice
 } from '../instance-settings/instance-settings.service';
 import { HarborScanClient } from './harbor-scan.client';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import { registryProjectOfNamespace } from '../docker/registry-project';
 import { ImageScanCache, type ImageScan } from './image-scan-cache';
 import { ScanQueueFullError, TrivyScanService } from './trivy-scan.service';
 import {
@@ -66,7 +68,8 @@ export class SecurityService {
     private readonly prisma: PrismaService,
     private readonly harbor: HarborScanClient,
     private readonly trivy: TrivyScanService,
-    private readonly settings: InstanceSettingsService
+    private readonly settings: InstanceSettingsService,
+    @Optional() private readonly clusters?: ClusterRegistryService
   ) {
     this.cache = new ImageScanCache(harbor);
   }
@@ -77,6 +80,7 @@ export class SecurityService {
       select: {
         id: true,
         image: true,
+        namespace: true,
         githubRepo: true,
         gitConnectionId: true,
         buildContextKey: true,
@@ -88,8 +92,12 @@ export class SecurityService {
     });
   }
 
-  private refFor(dep: Loaded): HarborImageRef | null {
-    return harborImageRef(dep.image, this.harbor.registryConfig);
+  private async refFor(dep: Loaded): Promise<HarborImageRef | null> {
+    const project = this.clusters
+      ? await registryProjectOfNamespace(this.clusters, dep.namespace)
+      : this.harbor.registryConfig.project;
+    if (!project) return null;
+    return harborImageRef(dep.image, this.harbor.registryConfigFor(project));
   }
 
   private sourceOf(dep: Loaded, ref: HarborImageRef | null): ImageSource {
@@ -223,7 +231,7 @@ export class SecurityService {
     const dep = await this.loadDeployment(deploymentId);
     if (!dep) throw new NotFoundException(`Deployment ${deploymentId} not found`);
     const provider = await this.provider();
-    const ref = this.refFor(dep);
+    const ref = await this.refFor(dep);
     const source = this.sourceOf(dep, ref);
     const scan = await this.scanFor(provider, dep, source, ref);
     return this.build(dep, scan, provider, source, ref, canEdit);
@@ -233,7 +241,7 @@ export class SecurityService {
     const dep = await this.loadDeployment(deploymentId);
     if (!dep) throw new NotFoundException(`Deployment ${deploymentId} not found`);
     const provider = await this.provider();
-    const ref = this.refFor(dep);
+    const ref = await this.refFor(dep);
     const source = this.sourceOf(dep, ref);
     if (provider === 'off') throw new ScanNotPossibleError(OFF_MESSAGE);
     if (!dep.image) throw new ScanNotPossibleError('This app has no image to scan yet');

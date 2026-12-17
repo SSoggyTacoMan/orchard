@@ -35,7 +35,7 @@ Install these yourself, the same as for the main chart:
 - An ingress controller, with its own load balancer or public address.
 - A default StorageClass, or the class you set in the cluster's settings in Orchard.
 - A CNI that enforces NetworkPolicy. Orchard detects Cilium, Calico, Antrea and the kube-router enforcer by name. On k3s and RKE2 it proves the built-in policy controller with an isolation self-test on the cluster instead. On plain Flannel, turn on `networkPolicy.enforcer.enabled`.
-- A registry project for this cluster in the home registry, and a robot account that can only pull from it. Orchard does not add a pull secret to app pods, so give every node the robot account as credentials for the registry host, and make sure the host resolves and is reachable from the nodes. Set the project as the cluster's registry project in Orchard.
+- A registry project for this cluster in the home registry, and a robot account that can only pull from it. Orchard does not add a pull secret to app pods, so give every node the robot account as credentials for the registry host, and make sure the host resolves and is reachable from the nodes. Set the project as the cluster's registry project in Orchard. With that robot account, this cluster's nodes can only pull images of organizations placed on this cluster.
 - If you use `tenantSandbox` or devices with a RuntimeClass, the runtime on every node.
 
 Network paths:

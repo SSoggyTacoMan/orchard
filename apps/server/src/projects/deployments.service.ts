@@ -7805,7 +7805,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         environmentId: environment.id,
         name,
         namespace: environment.namespace,
-        image: `${this.dockerService.getImagePath(imageName, uniqueTag)}`, // Placeholder, will be updated
+        image: await this.dockerService.imagePathFor(environment.namespace, imageName, uniqueTag), // Placeholder, will be updated
         replicas,
         status: 'pending',
         buildStatus: 'building',
@@ -8146,7 +8146,7 @@ export class DeploymentsService implements OnModuleInit, OnModuleDestroy {
         environmentId: environment.id,
         name,
         namespace: environment.namespace,
-        image: `${this.dockerService.getImagePath(imageName, 'pending')}`,
+        image: await this.dockerService.imagePathFor(environment.namespace, imageName, 'pending'),
         replicas,
         status: 'pending',
         buildStatus: 'none',

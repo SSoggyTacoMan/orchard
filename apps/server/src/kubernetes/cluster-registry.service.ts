@@ -7,6 +7,7 @@ import {
   ServiceUnavailableException
 } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
+import { createHash } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
 import { KubernetesService } from './kubernetes.service';
@@ -32,6 +33,7 @@ export interface ClusterSettings {
   extraDenyCidrs?: string;
   tenantRuntimeClass?: string;
   publicDeploymentDomain?: string;
+  registryProject?: string;
 }
 
 const SETTING_ENV: Record<keyof ClusterSettings, string> = {
@@ -50,7 +52,8 @@ const SETTING_ENV: Record<keyof ClusterSettings, string> = {
   ciliumEnabled: 'CILIUM_ENABLED',
   extraDenyCidrs: 'PLATFORM_EXTRA_DENY_CIDRS',
   tenantRuntimeClass: 'TENANT_RUNTIME_CLASS',
-  publicDeploymentDomain: 'PUBLIC_DEPLOYMENT_DOMAIN'
+  publicDeploymentDomain: 'PUBLIC_DEPLOYMENT_DOMAIN',
+  registryProject: 'REGISTRY_PROJECT'
 };
 
 export const CLUSTER_SETTING_KEYS = Object.keys(SETTING_ENV) as (keyof ClusterSettings)[];
@@ -63,7 +66,8 @@ export const CLUSTER_LOCAL_SETTINGS = new Set<keyof ClusterSettings>([
   'ingressCname',
   'backupProxyEndpoint',
   'extraDenyCidrs',
-  'publicDeploymentDomain'
+  'publicDeploymentDomain',
+  'registryProject'
 ]);
 
 export type ClusterStatus = 'connecting' | 'ready' | 'unreachable' | 'mismatch' | 'disabled';
@@ -87,6 +91,11 @@ const PLATFORM_NAMESPACES = new Set([
   'default',
   'orchard'
 ]);
+
+export function credentialFingerprint(stored: string | null | undefined): string | null {
+  if (!stored) return null;
+  return createHash('sha256').update(stored).digest('hex').slice(0, 32);
+}
 
 export function parseMemberKubeConfig(raw: string): k8s.KubeConfig {
   const kc = new k8s.KubeConfig();
@@ -248,6 +257,14 @@ export class ClusterRegistryService implements OnModuleInit, OnModuleDestroy {
 
   status(clusterId: string): string | null {
     return this.clusters.get(clusterId)?.status ?? null;
+  }
+
+  kubeSystemUid(clusterId: string): string | null {
+    return this.clusters.get(clusterId)?.kubeSystemUid ?? null;
+  }
+
+  credentialFingerprint(clusterId: string): string | null {
+    return credentialFingerprint(this.clusters.get(clusterId)?.credentialStamp);
   }
 
   home(): k8s.KubeConfig | null {

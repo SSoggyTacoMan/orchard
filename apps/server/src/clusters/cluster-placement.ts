@@ -1,6 +1,11 @@
 import { ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Cluster, Prisma } from '@prisma/client';
-import { HOME_CLUSTER, type ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import {
+  HOME_CLUSTER,
+  type ClusterRegistryService,
+  type ClusterSettings
+} from '../kubernetes/cluster-registry.service';
+import { effectiveRegistryProject, registryProjectOf } from '../docker/registry-project';
 
 type ClusterReader = {
   cluster: {
@@ -19,12 +24,22 @@ export async function defaultClusterIdFrom(db: ClusterReader): Promise<string> {
 export function clusterUsable(registry: ClusterRegistryService, clusterId: string): boolean {
   if (!registry.kc(clusterId)) return false;
   if (clusterId === HOME_CLUSTER) return true;
-  return registry.status(clusterId) === 'ready';
+  return registry.status(clusterId) === 'ready' && registryProjectOf(registry, clusterId) !== null;
 }
 
 export function assertClusterUsable(registry: ClusterRegistryService, clusterId: string): void {
   if (clusterUsable(registry, clusterId)) return;
   const name = registry.name(clusterId);
+  if (
+    clusterId !== HOME_CLUSTER &&
+    registry.kc(clusterId) &&
+    registry.status(clusterId) === 'ready'
+  ) {
+    throw new ServiceUnavailableException({
+      error: 'Cluster unavailable',
+      message: `This organization runs on the ${name} cluster, which has no registry project yet. Nothing was created; a superadmin needs to set a registry project for this cluster.`
+    });
+  }
   throw new ServiceUnavailableException({
     error: 'Cluster unavailable',
     message:
@@ -43,18 +58,26 @@ export async function placeNamespaceForOrg(
   return clusterId;
 }
 
-export function isPlaceableRow(
-  row: Pick<Cluster, 'id' | 'status'>,
-  homeConnected: boolean
-): boolean {
-  if (row.id === HOME_CLUSTER) return homeConnected && row.status !== 'disabled';
-  return row.status === 'ready';
+type PlacementRow = Pick<Cluster, 'id' | 'status'> & { settings: unknown };
+
+function rowHasRegistryProject(row: PlacementRow): boolean {
+  return effectiveRegistryProject(row.id, (row.settings ?? {}) as ClusterSettings) !== null;
 }
 
-export function placeabilityError(row: Pick<Cluster, 'name' | 'status' | 'statusMessage'>): string {
+export function isPlaceableRow(row: PlacementRow, homeConnected: boolean): boolean {
+  if (row.id === HOME_CLUSTER) return homeConnected && row.status !== 'disabled';
+  return row.status === 'ready' && rowHasRegistryProject(row);
+}
+
+export function placeabilityError(
+  row: PlacementRow & Pick<Cluster, 'name' | 'statusMessage'>
+): string {
   if (row.status === 'disabled') return `${row.name} is disabled.`;
   if (row.status === 'mismatch') return `${row.name} has credentials for a different cluster.`;
   if (row.status === 'unreachable') return `Orchard can't reach ${row.name} right now.`;
+  if (row.status === 'ready' && !rowHasRegistryProject(row)) {
+    return `${row.name} has no registry project. Set a registry project for this cluster.`;
+  }
   return row.statusMessage
     ? `${row.name} isn't ready: ${row.statusMessage}`
     : `${row.name} isn't ready yet.`;

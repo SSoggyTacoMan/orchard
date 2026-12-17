@@ -29,6 +29,7 @@ export interface ClusterSettings {
 	ciliumEnabled?: boolean;
 	extraDenyCidrs?: string;
 	tenantRuntimeClass?: string;
+	registryProject?: string;
 }
 
 export type ClusterSettingKey = keyof ClusterSettings;
@@ -180,6 +181,21 @@ export const SETTING_GROUPS: SettingGroup[] = [
 		]
 	},
 	{
+		id: 'registry',
+		title: 'Registry',
+		fields: [
+			{
+				key: 'registryProject',
+				label: 'Registry project',
+				kind: 'text',
+				env: 'REGISTRY_PROJECT',
+				local: true,
+				example: 'orchard-fra',
+				mono: true
+			}
+		]
+	},
+	{
 		id: 'databases',
 		title: 'Databases',
 		fields: [
@@ -284,9 +300,18 @@ export function parsePort(value: string): number | null {
 	return n >= 1 && n <= 65535 ? n : null;
 }
 
+export const REGISTRY_PROJECT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,254}$/;
+
 export function fieldError(field: SettingField, value: string): string | null {
 	if (field.kind === 'port' && value.trim() && parsePort(value) === null) {
 		return 'Use a whole number from 1 to 65535.';
+	}
+	if (
+		field.key === 'registryProject' &&
+		value.trim() &&
+		!REGISTRY_PROJECT_PATTERN.test(value.trim().toLowerCase())
+	) {
+		return 'Use letters, numbers, dots, dashes or underscores, starting with a letter or number.';
 	}
 	return null;
 }

@@ -33,6 +33,7 @@ import { pinToBuildArch } from '../docker/build-platform';
 import { ResourceBindingsService } from '../projects/resource-bindings.service';
 import { resolveEnvVars, EnvVar, ResourceValues } from '../env/env-resolver';
 import { assertImageOwnedByProject } from '../projects/image-ownership';
+import { registryProjectOfNamespace } from '../docker/registry-project';
 
 export const JOB_MANAGED_BY = 'orchard-job';
 export const LABEL_JOB_ID = 'orchard/job-id';
@@ -71,6 +72,7 @@ export interface RunContext {
   // superadmin override). Undefined = no placement constraints.
   placement?: ResolvedPlacement;
   pullSecretRegistries?: string[];
+  registryProject?: string | null;
 }
 
 const short = (id: string) => id.replace(/-/g, '').slice(0, 8);
@@ -206,7 +208,12 @@ export class JobsOrchestratorService {
     }
 
     if (step.type === 'image') {
-      await assertImageOwnedByProject(this.prisma, step.image, job.project);
+      await assertImageOwnedByProject(
+        this.prisma,
+        step.image,
+        job.project,
+        await registryProjectOfNamespace(this.clusters, job.project.namespace)
+      );
       return {
         ...base,
         type: 'image',
@@ -340,7 +347,7 @@ export class JobsOrchestratorService {
             restartPolicy: 'Never',
             automountServiceAccountToken: false,
             runtimeClassName: tenantRuntimeClassName(),
-            affinity: pinToBuildArch(ctx.placement?.affinity, step.image),
+            affinity: pinToBuildArch(ctx.placement?.affinity, step.image, ctx.registryProject),
             tolerations: ctx.placement?.tolerations,
             imagePullSecrets: pullSecrets.length ? pullSecrets : undefined,
             containers: [
@@ -427,7 +434,8 @@ export class JobsOrchestratorService {
       organizationId: job.project.organizationId,
       namespace,
       placement: await this.resolveJobPlacement(job, job.project.organizationId, namespace),
-      pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id)
+      pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id),
+      registryProject: await registryProjectOfNamespace(this.clusters, namespace)
     };
 
     const labels = {
@@ -647,7 +655,8 @@ export class JobsOrchestratorService {
         job.project.organizationId,
         job.project.namespace
       ),
-      pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id)
+      pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id),
+      registryProject: await registryProjectOfNamespace(this.clusters, job.project.namespace)
     };
 
     const resolved: ResolvedStep[] = [];
@@ -816,7 +825,8 @@ export class JobsOrchestratorService {
         job.project.organizationId,
         job.project.namespace
       ),
-      pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id)
+      pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id),
+      registryProject: await registryProjectOfNamespace(this.clusters, job.project.namespace)
     };
 
     const scheduledForRaw =

@@ -110,11 +110,15 @@ export class HarborScanClient {
   }
 
   get registryConfig(): ImageRegistryConfig {
-    return { registries: [this.pullRegistry, this.pushRegistry], project: this.project };
+    return this.registryConfigFor(this.project);
+  }
+
+  registryConfigFor(project: string): ImageRegistryConfig {
+    return { registries: [this.pullRegistry, this.pushRegistry], project };
   }
 
   private artifactUrl(ref: HarborImageRef, suffix = ''): string {
-    return `${this.apiBase}/api/v2.0/projects/${encodeURIComponent(this.project)}/repositories/${encodeRepository(ref.repository)}/artifacts/${encodeURIComponent(ref.reference)}${suffix}`;
+    return `${this.apiBase}/api/v2.0/projects/${encodeURIComponent(ref.project)}/repositories/${encodeRepository(ref.repository)}/artifacts/${encodeURIComponent(ref.reference)}${suffix}`;
   }
 
   private async request(url: string, init: RequestInit = {}): Promise<Response> {

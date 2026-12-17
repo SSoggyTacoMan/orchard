@@ -54,20 +54,23 @@ function platformRegistryHosts(): string[] {
     );
 }
 
-export function isPlatformBuiltImage(image: string): boolean {
+export function isPlatformBuiltImage(
+  image: string,
+  registryProject: string | null = process.env.REGISTRY_PROJECT || 'orchard'
+): boolean {
   const [host, project, repo] = image.trim().toLowerCase().split('/');
-  if (!repo) return false;
-  return (
-    platformRegistryHosts().includes(host) &&
-    project === (process.env.REGISTRY_PROJECT || 'orchard').toLowerCase()
-  );
+  if (!repo || registryProject === null) return false;
+  return platformRegistryHosts().includes(host) && project === registryProject.toLowerCase();
 }
 
 export function pinToBuildArch(
   affinity: k8s.V1Affinity | undefined,
-  image: string
+  image: string,
+  registryProject?: string | null
 ): k8s.V1Affinity | undefined {
-  if (!PIN_WORKLOADS_TO_BUILD_ARCH || !isPlatformBuiltImage(image)) return affinity;
+  if (!PIN_WORKLOADS_TO_BUILD_ARCH || !isPlatformBuiltImage(image, registryProject)) {
+    return affinity;
+  }
   const archExpr: k8s.V1NodeSelectorRequirement = {
     key: ARCH_NODE_LABEL,
     operator: 'In',

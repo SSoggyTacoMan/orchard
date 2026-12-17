@@ -5,6 +5,7 @@ import {
   HOME_CLUSTER,
   type ClusterSettings
 } from '../../kubernetes/cluster-registry.service';
+import { REGISTRY_PROJECT_PATTERN } from '../../docker/registry-project';
 
 export interface CreateClusterBody {
   id: string;
@@ -50,8 +51,16 @@ const PATTERN_SETTINGS: Partial<Record<keyof ClusterSettings, { pattern: RegExp;
     tenantRuntimeClass: {
       pattern: DNS_SUBDOMAIN_PATTERN,
       hint: 'a RuntimeClass name such as gvisor'
+    },
+    registryProject: {
+      pattern: REGISTRY_PROJECT_PATTERN,
+      hint: 'a registry project name of 1 to 255 lowercase letters, digits, dots, dashes or underscores, starting with a letter or digit, such as orchard-fra'
     }
   };
+const LOWERCASE_SETTINGS = new Set<keyof ClusterSettings>([
+  'publicDeploymentDomain',
+  'registryProject'
+]);
 const MAX_NAME_LENGTH = 255;
 
 export function validateClusterId(raw: unknown): string {
@@ -139,8 +148,8 @@ function normalizeSetting(key: keyof ClusterSettings, value: unknown): unknown {
   }
   const shaped = PATTERN_SETTINGS[key];
   if (shaped) {
-    const normalized =
-      key === 'publicDeploymentDomain' ? trimmed.toLowerCase().replace(/\.$/, '') : trimmed;
+    const lowered = LOWERCASE_SETTINGS.has(key) ? trimmed.toLowerCase() : trimmed;
+    const normalized = key === 'publicDeploymentDomain' ? lowered.replace(/\.$/, '') : lowered;
     if (!shaped.pattern.test(normalized))
       throw new BadRequestException(`${key} must be ${shaped.hint}`);
     return normalized;

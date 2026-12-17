@@ -2,7 +2,8 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
-  NotFoundException
+  NotFoundException,
+  Optional
 } from '@nestjs/common';
 import { CronTime } from 'cron';
 import { Prisma } from '@prisma/client';
@@ -13,6 +14,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
 import { applyEnvKeepRules } from '../projects/env-write-rules';
 import { assertImageOwnedByProject } from '../projects/image-ownership';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import { registryProjectOfNamespace } from '../docker/registry-project';
 
 export const JOB_STEP_TYPES = ['app', 'image', 'script'] as const;
 export type JobStepType = (typeof JOB_STEP_TYPES)[number];
@@ -130,7 +133,8 @@ export class JobsService {
     private readonly prisma: PrismaService,
     private readonly orgEvents: OrgEventsService,
     private readonly notifications: NotificationsService,
-    private readonly crypto: SecretCryptoService
+    private readonly crypto: SecretCryptoService,
+    @Optional() private readonly clusters?: ClusterRegistryService
   ) {}
 
   async getJobOrThrow(jobId: string) {
@@ -795,7 +799,12 @@ export class JobsService {
               `Step ${order}: "${image}" isn't a valid image reference`
             );
           }
-          await assertImageOwnedByProject(this.prisma, image, project!);
+          await assertImageOwnedByProject(
+            this.prisma,
+            image,
+            project!,
+            await registryProjectOfNamespace(this.clusters, project!.namespace)
+          );
           return { ...base, image, command };
         }
 

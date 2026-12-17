@@ -271,6 +271,7 @@ export interface ImageRegistryConfig {
 }
 
 export interface HarborImageRef {
+  project: string;
   repository: string;
   reference: string;
   tag: string | null;
@@ -307,7 +308,7 @@ export function harborImageRef(
   const repository = colon === -1 ? named : named.slice(0, colon);
   const tag = colon === -1 ? null : named.slice(colon + 1) || null;
   if (!repository) return null;
-  return { repository, tag, digest, reference: digest ?? tag ?? 'latest' };
+  return { project: config.project, repository, tag, digest, reference: digest ?? tag ?? 'latest' };
 }
 
 export function encodeRepository(repository: string): string {

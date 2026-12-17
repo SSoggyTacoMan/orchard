@@ -28,6 +28,8 @@ import {
 } from './build-log-redaction';
 import { buildSafeEnv } from '../env/reserved-env';
 import { assertBuildRegistryConfigured, BUILD_PLATFORM } from './build-platform';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import { registryProjectForDeployment, registryProjectForNamespace } from './registry-project';
 import { isSafeGitRef } from './build-input';
 import { localBuildRefusal, localGitEnv } from './local-build';
 import {
@@ -71,6 +73,7 @@ interface BuildOptions {
   // Kubernetes build mode only; the local Docker fallback cannot use it.
   localContextUrl?: string;
   builder?: 'kubernetes' | 'depot' | 'firecracker';
+  registryProject?: string;
 }
 
 @Injectable()
@@ -78,8 +81,6 @@ export class DockerService {
   private readonly harborRegistryPush = process.env.DOCKER_REGISTRY_PUSH || '';
 
   private readonly harborRegistryPull = process.env.DOCKER_REGISTRY_PULL || '';
-
-  private readonly harborProject = process.env.REGISTRY_PROJECT || 'orchard';
 
   private readonly registryNoProxy = [
     this.harborRegistryPush,
@@ -113,7 +114,8 @@ export class DockerService {
     private readonly prisma: PrismaService,
     private readonly secretCrypto: SecretCryptoService,
     @Optional() private readonly imageBuilderService?: ImageBuilderService,
-    @Optional() private readonly registryCredentials?: RegistryCredentialsService
+    @Optional() private readonly registryCredentials?: RegistryCredentialsService,
+    @Optional() private readonly clusters?: ClusterRegistryService
   ) {}
 
   /**
@@ -569,7 +571,7 @@ export class DockerService {
     target?: string,
     buildFromRoot?: boolean
   ): Promise<void> {
-    const fullImageName = `${this.harborRegistryPush}/${this.harborProject}/${imageName}`;
+    const fullImageName = `${this.harborRegistryPush}/${imageName}`;
     const dockerfileFull = path.join(buildDir, dockerfilePath);
 
     const dockerfileExists = await fs
@@ -844,7 +846,7 @@ export class DockerService {
     buildFromRoot?: boolean,
     _buildType?: string
   ): Promise<void> {
-    const fullImageName = `${this.harborRegistryPull}/${this.harborProject}/${imageName}`;
+    const fullImageName = `${this.harborRegistryPull}/${imageName}`;
 
     const buildEnv = await this.loadBuildEnv(deploymentId);
     const envVars = buildEnv.env;
@@ -959,7 +961,7 @@ export class DockerService {
     imageName: string,
     deploymentId?: string
   ): Promise<void> {
-    const fullImageName = `${this.harborRegistryPush}/${this.harborProject}/${imageName}`;
+    const fullImageName = `${this.harborRegistryPush}/${imageName}`;
 
     const startTime = Date.now();
     await this.setBuildStep(deploymentId, 'building');
@@ -1225,7 +1227,7 @@ export class DockerService {
   }
 
   async pushImage(imageName: string, deploymentId?: string): Promise<void> {
-    const fullImageName = `${this.harborRegistryPush}/${this.harborProject}/${imageName}`;
+    const fullImageName = `${this.harborRegistryPush}/${imageName}`;
     const maxRetries = 3;
 
     await this.setBuildStep(deploymentId, 'pushing');
@@ -1439,12 +1441,21 @@ export class DockerService {
     }
   }
 
-  getImagePath(imageName: string, tag = 'latest'): string {
-    return `${this.harborRegistryPull}/${this.harborProject}/${imageName}:${tag}`;
+  async imagePathFor(namespace: string, imageName: string, tag = 'latest'): Promise<string> {
+    const project = await registryProjectForNamespace(this.clusters, namespace);
+    return `${this.harborRegistryPull}/${project}/${imageName}:${tag}`;
   }
 
-  async buildAndPushFromGitHub(options: BuildOptions): Promise<string> {
+  async buildAndPushFromGitHub(requested: BuildOptions): Promise<string> {
     assertBuildRegistryConfigured();
+    const options: BuildOptions = {
+      ...requested,
+      registryProject: await registryProjectForDeployment(
+        this.prisma,
+        this.clusters,
+        requested.deploymentId
+      )
+    };
 
     const {
       repoUrl,
@@ -1551,7 +1562,8 @@ export class DockerService {
         cacheTenantKey: options.cacheTenantKey,
         persistentBuildCache: options.persistentBuildCache,
         localContextUrl: options.localContextUrl,
-        builder: options.builder
+        builder: options.builder,
+        registryProject: options.registryProject
       });
 
       console.log('[Docker Service] Build completed successfully:', result);
@@ -1601,7 +1613,7 @@ export class DockerService {
       buildType = 'dockerfile'
     } = options;
 
-    const imageFullName = tag ? `${imageName}:${tag}` : imageName;
+    const imageFullName = `${options.registryProject}/${tag ? `${imageName}:${tag}` : imageName}`;
     let buildDir: string | null = null;
     this.activeBuilds += 1;
 
@@ -1644,7 +1656,7 @@ export class DockerService {
         await this.pushImage(imageFullName, deploymentId);
       }
 
-      const fullImagePath = `${this.harborRegistryPull}/${this.harborProject}/${imageFullName}`;
+      const fullImagePath = `${this.harborRegistryPull}/${imageFullName}`;
       await this.appendLog(deploymentId, `Build and push completed successfully!`);
       await this.appendLog(deploymentId, `Image available at: ${fullImagePath}`);
 

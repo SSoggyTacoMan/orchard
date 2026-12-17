@@ -1,10 +1,12 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { LeaderElectionService } from '../events/leader-election.service';
 import { LeaseService } from '../coordination/lease.service';
 import { parseImageRef, sameRegistryHost } from '../projects/image-ref';
 import { platformRegistryApi, RegistryApi, RegistryError } from './registry-api';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
+import { homeRegistryProject, registryProjectOf, registryProjects } from './registry-project';
 
 export const REGISTRY_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 export const REGISTRY_PRUNE_FIRST_DELAY_MS = 5 * 60 * 1000;
@@ -29,7 +31,8 @@ export interface PlatformImage {
 
 export function platformImage(
   image: string | null | undefined,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  projects: ReadonlySet<string> = new Set([homeRegistryProject(env)])
 ): PlatformImage | null {
   if (!image) return null;
   const ref = parseImageRef(image);
@@ -40,9 +43,8 @@ export function platformImage(
   if (!hosts.some((host) => sameRegistryHost(ref.host!, host.replace(/^https?:\/\//, '')))) {
     return null;
   }
-  const project = env.REGISTRY_PROJECT || 'orchard';
   const parts = ref.repository.split('/');
-  if (parts.length !== 2 || parts[0] !== project || !parts[1]) return null;
+  if (parts.length !== 2 || !projects.has(parts[0]) || !parts[1]) return null;
   return { repository: ref.repository, tag: ref.tag, digest: ref.digest };
 }
 
@@ -137,8 +139,13 @@ export class RegistryPruneService implements OnApplicationBootstrap {
   constructor(
     private readonly prisma: PrismaService,
     private readonly leader: LeaderElectionService,
-    private readonly lease: LeaseService
+    private readonly lease: LeaseService,
+    @Optional() private readonly clusters?: ClusterRegistryService
   ) {}
+
+  private ownedProjects(): Set<string> {
+    return new Set(registryProjects(this.clusters).keys());
+  }
 
   onApplicationBootstrap(): void {
     this.leader.onAcquired(() => {
@@ -163,7 +170,7 @@ export class RegistryPruneService implements OnApplicationBootstrap {
 
   pruneSoon(image: string): void {
     if (!this.lease.canCoordinate) return;
-    const target = platformImage(image);
+    const target = platformImage(image, process.env, this.ownedProjects());
     if (!target || this.pending.has(target.repository)) return;
     const run = this.pruneOne(target.repository)
       .catch((err) => this.report(err, `pruning ${target.repository}`))
@@ -205,14 +212,15 @@ export class RegistryPruneService implements OnApplicationBootstrap {
 
   async references(only?: string): Promise<{ owned: string[]; keep: Map<string, RepoKeep> }> {
     const scope = only ? { contains: `/${only}` } : undefined;
+    const projects = this.ownedProjects();
     const [history, deployments, releases, workloads, steps] = await Promise.all([
       this.prisma.imageHistory.findMany({
         where: scope ? { image: scope } : undefined,
-        select: { image: true }
+        select: { image: true, deployment: { select: { namespace: true } } }
       }),
       this.prisma.deployment.findMany({
         where: scope ? { image: scope } : { image: { not: null } },
-        select: { image: true }
+        select: { image: true, namespace: true }
       }),
       this.prisma.release.findMany({
         where: { status: 'live', ...(scope ? { image: scope } : {}) },
@@ -228,23 +236,34 @@ export class RegistryPruneService implements OnApplicationBootstrap {
       })
     ]);
 
+    const owners = new Map<string, string | null>();
+    const projectOf = async (namespace: string | null | undefined): Promise<string | null> => {
+      const key = namespace ?? '';
+      if (!owners.has(key)) {
+        const clusterId = this.clusters ? await this.clusters.clusterOf(namespace) : HOME_CLUSTER;
+        owners.set(key, registryProjectOf(this.clusters, clusterId));
+      }
+      return owners.get(key) ?? null;
+    };
     const owned = new Set<string>();
     const keep = new Map<string, RepoKeep>();
-    const add = (image: string | null, owns: boolean) => {
-      const target = platformImage(image);
+    const add = async (image: string | null, owner: { namespace: string } | null) => {
+      const target = platformImage(image, process.env, projects);
       if (!target) return;
       if (only && target.repository !== only) return;
-      if (owns) owned.add(target.repository);
+      if (owner && (await projectOf(owner.namespace)) === target.repository.split('/')[0]) {
+        owned.add(target.repository);
+      }
       let entry = keep.get(target.repository);
       if (!entry) keep.set(target.repository, (entry = emptyKeep()));
       if (target.tag) entry.tags.add(target.tag);
       if (target.digest) entry.digests.add(target.digest);
     };
-    for (const row of history) add(row.image, true);
-    for (const row of deployments) add(row.image, true);
-    for (const row of releases) add(row.image, false);
-    for (const row of workloads) add(row.observedImage, false);
-    for (const row of steps) add(row.image, false);
+    for (const row of history) await add(row.image, row.deployment);
+    for (const row of deployments) await add(row.image, row);
+    for (const row of releases) await add(row.image, null);
+    for (const row of workloads) await add(row.observedImage, null);
+    for (const row of steps) await add(row.image, null);
     return { owned: [...owned].sort(), keep };
   }
 

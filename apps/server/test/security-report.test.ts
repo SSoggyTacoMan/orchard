@@ -179,6 +179,7 @@ test('a garbage additions body maps to an empty list', () => {
 
 test('only images in the Orchard registry project resolve to a Harbor reference', () => {
   assert.deepEqual(harborImageRef('harbor.example.dev/orchard/ns-web:v1730000000', config), {
+    project: 'orchard',
     repository: 'ns-web',
     tag: 'v1730000000',
     digest: null,
@@ -295,7 +296,7 @@ function fakeSource(overrides: Partial<ScanSource> = {}) {
   return { source, calls };
 }
 
-const ref = { repository: 'app', reference: 'v1', tag: 'v1', digest: null };
+const ref = { project: 'orchard', repository: 'app', reference: 'v1', tag: 'v1', digest: null };
 
 test('the cache answers repeat reads without calling Harbor again', async () => {
   let now = 1_000_000;

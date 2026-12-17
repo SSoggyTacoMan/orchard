@@ -4,7 +4,8 @@ import {
   ConflictException,
   BadRequestException,
   HttpException,
-  HttpStatus
+  HttpStatus,
+  Optional
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import * as crypto from 'crypto';
@@ -17,6 +18,8 @@ import { AuthorizationService } from '../auth/authorization.service';
 import { QuotasService } from '../quotas/quotas.service';
 import { changeImage } from '../projects/image-history';
 import { assertImageOwnedByProject } from '../projects/image-ownership';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import { registryProjectOfNamespace } from '../docker/registry-project';
 import { ReleasesService } from '../projects/releases.service';
 import { parseImageRef } from '../projects/image-ref';
 
@@ -43,7 +46,8 @@ export class WebhooksService {
     private readonly usersService: UsersService,
     private readonly audit: AuditService,
     private readonly authz: AuthorizationService,
-    private readonly moduleRef: ModuleRef
+    private readonly moduleRef: ModuleRef,
+    @Optional() private readonly clusters?: ClusterRegistryService
   ) {}
 
   private prepareRollout(deployment: Parameters<QuotasService['prepareRollout']>[0]) {
@@ -368,7 +372,12 @@ export class WebhooksService {
       const fullImage = `${baseImage}:${resolvedTag}`;
 
       try {
-        await assertImageOwnedByProject(this.prisma, fullImage, deployment.project);
+        await assertImageOwnedByProject(
+          this.prisma,
+          fullImage,
+          deployment.project,
+          await registryProjectOfNamespace(this.clusters, deployment.namespace)
+        );
         const resources = await this.prepareRollout(deployment);
         await changeImage(
           this.prisma,

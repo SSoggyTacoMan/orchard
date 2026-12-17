@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { homeRegistryProject } from '../docker/registry-project';
 import {
   imageRepoFilters,
   isLoopbackHost,
@@ -22,40 +23,42 @@ function onPlatformHost(ref: ImageRef): boolean {
   );
 }
 
-function registryProject(): string {
-  return process.env.REGISTRY_PROJECT || 'orchard';
-}
-
 export function newImageTag(): string {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').slice(0, 14);
   return `v${stamp}-${randomBytes(6).toString('hex')}`;
 }
 
-function assertRegistryAllowed(image: string): void {
+function assertRegistryAllowed(image: string, registryProject: string | null): void {
   const refuse = () => new ForbiddenException('That image belongs to another project');
   const ref = parseImageRef(image);
   if (!ref) throw refuse();
   if (ref.host && isLoopbackHost(ref.host)) throw refuse();
   if (!onPlatformHost(ref)) return;
   const parts = ref.repository.split('/');
-  if (parts.length !== 2 || parts[0] !== registryProject()) throw refuse();
+  if (registryProject === null || parts.length !== 2 || parts[0] !== registryProject) {
+    throw refuse();
+  }
 }
 
-export function platformImageRepo(image: string): string | null {
+export function platformImageRepo(
+  image: string,
+  registryProject: string | null = homeRegistryProject()
+): string | null {
   const ref = parseImageRef(image);
   if (!ref || !onPlatformHost(ref)) return null;
   const [project, repo] = ref.repository.split('/');
-  if (project !== registryProject()) return null;
+  if (project !== registryProject) return null;
   return repo ?? '';
 }
 
 export async function assertImageOwnedByProject(
   prisma: Pick<PrismaService, 'project' | 'environment' | 'deployment'>,
   image: string,
-  project: { id: string; namespace: string }
+  project: { id: string; namespace: string },
+  registryProject: string | null = homeRegistryProject()
 ): Promise<void> {
-  assertRegistryAllowed(image);
-  const repo = platformImageRepo(image);
+  assertRegistryAllowed(image, registryProject);
+  const repo = platformImageRepo(image, registryProject);
   if (repo === null) return;
   const refuse = () => new ForbiddenException('That image belongs to another project');
   if (!repo.startsWith(`${project.namespace}-`)) throw refuse();

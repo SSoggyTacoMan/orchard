@@ -513,18 +513,28 @@ test('deleting an app keeps a repo another app still uses', async () => {
 
 test('only images Orchard built can be deleted from the registry', async () => {
   const builder = Object.create(ImageBuilderService.prototype) as any;
+  const projects: Record<string, string | undefined> = { home: 'orchard', fra: 'orchard-fra' };
   Object.assign(builder, {
     harborRegistryPush: 'push.example',
     harborRegistryPull: 'pull.example',
     pusherRegistryHost: 'push.example',
-    harborProject: 'orchard'
+    clusters: {
+      ids: () => ['home', 'fra', 'ams'],
+      setting: (id: string, key: string) => (key === 'registryProject' ? projects[id] : undefined)
+    }
   });
   assert.equal(builder.parseImageRef('acme-web-api:latest'), null);
   assert.equal(builder.parseImageRef('orchard/acme-web-api:latest'), null);
   assert.equal(builder.parseImageRef('docker.io/orchard/acme-web-api:latest'), null);
   assert.equal(builder.parseImageRef('pull.example/other/acme-web-api:v1'), null);
   assert.deepEqual(builder.parseImageRef('pull.example/orchard/acme-web-api:v1'), {
+    project: 'orchard',
     repoName: 'acme-web-api',
+    tag: 'v1'
+  });
+  assert.deepEqual(builder.parseImageRef('pull.example/orchard-fra/acme-eu-web:v1'), {
+    project: 'orchard-fra',
+    repoName: 'acme-eu-web',
     tag: 'v1'
   });
 });

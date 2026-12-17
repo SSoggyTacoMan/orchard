@@ -3,6 +3,7 @@ import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../prisma/prisma.service';
 import { LeaseService } from '../coordination/lease.service';
 import { ClusterRegistryService, HOME_CLUSTER } from './cluster-registry.service';
+import { registryProjectOf } from '../docker/registry-project';
 import {
   REGISTRY_FOREIGN_ANNOTATION,
   REGISTRY_OWN_ANNOTATION,
@@ -79,8 +80,8 @@ export class RegistryImagePolicyService implements OnModuleInit, OnModuleDestroy
       }
       return;
     }
-    const registryProject = process.env.REGISTRY_PROJECT || 'orchard';
     const projects = await this.loadProjects();
+    const placement = await this.namespaceClusters();
     const wanted = namespaceRegistryMeta(
       projects.map((project) => ({
         namespace: project.namespace,
@@ -93,21 +94,18 @@ export class RegistryImagePolicyService implements OnModuleInit, OnModuleDestroy
       }))
     );
     const mode =
-      setting === 'auto' ? this.resolveAuto(projects, wanted, hosts, registryProject) : setting;
-    const placement = await this.namespaceClusters();
+      setting === 'auto' ? this.resolveAuto(projects, wanted, hosts, placement) : setting;
     for (const clusterId of clusters) {
       await this.forCluster(clusterId, async (kc) => {
         const custom = kc.makeApiClient(k8s.CustomObjectsApi);
         await this.syncNamespaces(
           kc,
-          new Map(
-            [...wanted].filter(([ns]) => (placement.get(ns) ?? HOME_CLUSTER) === clusterId)
-          )
+          new Map([...wanted].filter(([ns]) => (placement.get(ns) ?? HOME_CLUSTER) === clusterId))
         );
         await this.upsert(
           custom,
           'validatingadmissionpolicies',
-          registryImagePolicy(hosts, registryProject)
+          registryImagePolicy(hosts, registryProjectOf(this.registry, clusterId))
         );
         await this.upsert(
           custom,
@@ -156,7 +154,7 @@ export class RegistryImagePolicyService implements OnModuleInit, OnModuleDestroy
     projects: Awaited<ReturnType<RegistryImagePolicyService['loadProjects']>>,
     wanted: ReturnType<typeof namespaceRegistryMeta>,
     hosts: string[],
-    registryProject: string
+    placement: Map<string, string>
   ): 'enforce' | 'warn' {
     const pinned = Object.entries(process.env)
       .filter(([key, value]) => /^POSTGRES_IMAGE_\d+$/.test(key) && value)
@@ -164,13 +162,14 @@ export class RegistryImagePolicyService implements OnModuleInit, OnModuleDestroy
     const blockers = registryPolicyBlockers(
       projects.map((project) => ({
         namespace: project.namespace,
+        registryProject: registryProjectOf(this.registry, this.projectCluster(project, placement)),
         images: project.deployments
           .map((deployment) => deployment.image)
           .filter((image): image is string => Boolean(image))
       })),
       wanted,
       hosts,
-      registryProject,
+      registryProjectOf(this.registry, HOME_CLUSTER),
       pinned
     );
     const mode = blockers.length === 0 ? 'enforce' : 'warn';
@@ -185,6 +184,17 @@ export class RegistryImagePolicyService implements OnModuleInit, OnModuleDestroy
       }
     }
     return mode;
+  }
+
+  private projectCluster(
+    project: { namespace: string; environments: { namespace: string }[] },
+    placement: Map<string, string>
+  ): string {
+    for (const namespace of [project.namespace, ...project.environments.map((e) => e.namespace)]) {
+      const clusterId = placement.get(namespace);
+      if (clusterId) return clusterId;
+    }
+    return HOME_CLUSTER;
   }
 
   private async syncNamespaces(

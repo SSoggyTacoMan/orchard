@@ -14,7 +14,11 @@ import {
   nextClusterState,
   transitionAction
 } from '../src/clusters/cluster-health.service';
-import { placeNamespaceForOrg } from '../src/clusters/cluster-placement';
+import {
+  clusterUsable,
+  isPlaceableRow,
+  placeNamespaceForOrg
+} from '../src/clusters/cluster-placement';
 import { EnvironmentsService } from '../src/projects/environments.service';
 import { AdminService } from '../src/admin/admin.service';
 
@@ -40,7 +44,7 @@ function clusterRow(over: Record<string, any> = {}) {
     status: 'ready',
     statusMessage: null,
     lastSeenAt: null,
-    settings: {},
+    settings: over.id === 'home' ? {} : { registryProject: `orchard-${over.id ?? 'fra'}` },
     createdAt: new Date(0),
     updatedAt: new Date(1),
     ...over
@@ -148,7 +152,8 @@ function world(
             name: c.name,
             status: c.status,
             status_message: c.statusMessage,
-            is_default: c.isDefault
+            is_default: c.isDefault,
+            settings: c.settings
           }));
         }
       };
@@ -166,10 +171,7 @@ function world(
     },
     name: (id: string) => state.clusters.find((c) => c.id === id)?.name ?? id,
     forget: () => {},
-    setting: (id: string, key: string) =>
-      key === 'tenantRuntimeClass'
-        ? state.clusters.find((c) => c.id === id)?.settings?.tenantRuntimeClass
-        : undefined
+    setting: (id: string, key: string) => state.clusters.find((c) => c.id === id)?.settings?.[key]
   };
   const crypto: any = {
     enabled: true,
@@ -267,7 +269,12 @@ test('settings are limited to known keys with the right types', () => {
 test('connecting a cluster stores the kubeconfig encrypted and never returns it', async () => {
   const w = world();
   const view = await w.service.create(
-    { id: 'fra', name: 'Frankfurt', kubeconfig: KUBECONFIG },
+    {
+      id: 'fra',
+      name: 'Frankfurt',
+      kubeconfig: KUBECONFIG,
+      settings: { registryProject: 'orchard-fra' }
+    },
     'root'
   );
   assert.equal(view.status, 'ready');
@@ -333,6 +340,131 @@ test('a cluster missing isolation prerequisites connects but is not placeable', 
   assert.match(view.statusMessage!, /orchard-tenant-secrets ClusterRole/);
   await assert.rejects(() => w.service.makeDefault('fra', null), ConflictException);
   assert.equal(w.state.clusters.find((c) => c.id === 'home')!.isDefault, true);
+});
+
+test('a member without its own registry project is never placeable or the default', async () => {
+  const w = world();
+  const view = await w.service.create(
+    { id: 'fra', name: 'Frankfurt', kubeconfig: KUBECONFIG },
+    null
+  );
+  assert.equal(view.status, 'connecting');
+  assert.match(view.statusMessage!, /Set a registry project for this cluster/);
+  await assert.rejects(() => w.service.makeDefault('fra', null), ConflictException);
+
+  const row = w.state.clusters.find((c) => c.id === 'fra')!;
+  row.status = 'ready';
+  row.statusMessage = null;
+  await assert.rejects(
+    () => w.service.makeDefault('fra', null),
+    /Frankfurt has no registry project\. Set a registry project for this cluster\./
+  );
+  assert.equal(isPlaceableRow(row, true), false);
+  const reg = registryFor({ o1: 'fra' }, { fra: true });
+  reg.setting = () => undefined;
+  assert.equal(clusterUsable(reg, 'fra'), false);
+  await assert.rejects(() => placeNamespaceForOrg(reg, 'o1'), /has no registry project yet/);
+
+  const fixed = await w.service.update(
+    'fra',
+    { settings: { registryProject: 'Orchard-FRA' } },
+    null
+  );
+  assert.equal(fixed.settings.registryProject, 'orchard-fra');
+  assert.equal(fixed.status, 'ready');
+  assert.equal(
+    isPlaceableRow(
+      w.state.clusters.find((c) => c.id === 'fra')!,
+      true
+    ),
+    true
+  );
+  await w.service.makeDefault('fra', null);
+  assert.equal(w.state.clusters.find((c) => c.id === 'fra')!.isDefault, true);
+});
+
+test("a member registry project can't be home's, another cluster's, or change under environments", async () => {
+  const w = world({
+    clusters: [
+      clusterRow({
+        id: 'home',
+        name: 'Home',
+        isDefault: true,
+        kubeconfig: null,
+        kubeSystemUid: 'uid-home'
+      }),
+      clusterRow({ id: 'fra' })
+    ],
+    envs: [{ id: 'e1', clusterId: 'fra' }]
+  });
+  w.probe.identify = async () => ({ kubeSystemUid: 'uid-ams', kubernetesVersion: 'v1.34.0' });
+  const previous = process.env.REGISTRY_PROJECT;
+  delete process.env.REGISTRY_PROJECT;
+  try {
+    await assert.rejects(
+      () =>
+        w.service.create(
+          {
+            id: 'ams',
+            name: 'Amsterdam',
+            kubeconfig: KUBECONFIG,
+            settings: { registryProject: 'orchard' }
+          },
+          null
+        ),
+      /home cluster's registry project/
+    );
+    await assert.rejects(
+      () =>
+        w.service.create(
+          {
+            id: 'ams',
+            name: 'Amsterdam',
+            kubeconfig: KUBECONFIG,
+            settings: { registryProject: 'orchard-fra' }
+          },
+          null
+        ),
+      /Frankfurt already uses the registry project orchard-fra/
+    );
+    assert.ok(!w.state.clusters.some((c) => c.id === 'ams'));
+    await w.service.create(
+      {
+        id: 'ams',
+        name: 'Amsterdam',
+        kubeconfig: KUBECONFIG,
+        settings: { registryProject: 'orchard-ams' }
+      },
+      null
+    );
+    await assert.rejects(
+      () => w.service.update('fra', { settings: { registryProject: 'orchard-fra-2' } }, null),
+      /runs 1 environment whose images live in the registry project orchard-fra/
+    );
+    await assert.rejects(() => w.service.update('fra', { settings: {} }, null), ConflictException);
+    await assert.rejects(
+      () => w.service.update('ams', { settings: { registryProject: 'orchard-fra' } }, null),
+      /Frankfurt already uses/
+    );
+    assert.equal(
+      w.state.clusters.find((c) => c.id === 'fra')!.settings.registryProject,
+      'orchard-fra'
+    );
+    await w.service.update('ams', { settings: { registryProject: 'orchard-ams-2' } }, null);
+    assert.equal(
+      w.state.clusters.find((c) => c.id === 'ams')!.settings.registryProject,
+      'orchard-ams-2'
+    );
+    for (const bad of ['-fra', 'a/b', 'fra project', 'a'.repeat(256)]) {
+      assert.throws(
+        () => mergeClusterSettings({}, { registryProject: bad }),
+        BadRequestException,
+        bad
+      );
+    }
+  } finally {
+    if (previous !== undefined) process.env.REGISTRY_PROJECT = previous;
+  }
 });
 
 test('delete is refused while anything is on the cluster, and for home or the default', async () => {
@@ -489,6 +621,7 @@ function registryFor(orgClusters: Record<string, string>, ready: Record<string, 
     kc: (id: string) => (ready[id] ? {} : null),
     status: (id: string) => (ready[id] ? 'ready' : 'unreachable'),
     name: (id: string) => id.toUpperCase(),
+    setting: (id: string, key: string) => (key === 'registryProject' ? `orchard-${id}` : undefined),
     remember: (ns: string, id: string) => remembered.push([ns, id]),
     forget: () => {}
   } as any;
@@ -639,7 +772,14 @@ function adminWorld(over: { orgCluster?: string; envs?: any[]; clusters?: any[] 
   };
   const clusters = over.clusters ?? [
     { id: 'home', name: 'Home', status: 'ready', statusMessage: null, isDefault: false },
-    { id: 'fra', name: 'Frankfurt', status: 'ready', statusMessage: null, isDefault: true },
+    {
+      id: 'fra',
+      name: 'Frankfurt',
+      status: 'ready',
+      statusMessage: null,
+      isDefault: true,
+      settings: { registryProject: 'orchard-fra' }
+    },
     {
       id: 'ams',
       name: 'Amsterdam',

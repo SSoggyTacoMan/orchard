@@ -47,7 +47,8 @@ const SETTING_KEYS = new Set([
 	'backupProxyEndpoint',
 	'ciliumEnabled',
 	'extraDenyCidrs',
-	'tenantRuntimeClass'
+	'tenantRuntimeClass',
+	'registryProject'
 ]);
 
 const PREREQUISITES = [
@@ -88,7 +89,8 @@ export function seedClusters(): MockCluster[] {
 				ingressCname: 'lb.fra.orchard.my',
 				storageClass: 'hcloud-volumes',
 				backupProxyEndpoint: 'https://backups.orchard.my',
-				tenantRuntimeClass: 'gvisor'
+				tenantRuntimeClass: 'gvisor',
+				registryProject: 'orchard-fra'
 			}
 		},
 		{
@@ -287,6 +289,9 @@ export function adminClusterRoutes(r: Router, clusters: MockCluster[], deps: Dep
 		if (!c) return notFound('Cluster not found');
 		if (c.status !== 'ready') {
 			return bad(`${c.name} is ${c.status}. Only a ready cluster can take new organizations.`);
+		}
+		if (!c.isHome && !c.settings.registryProject) {
+			return bad(`${c.name} has no registry project. Set a registry project for this cluster.`);
 		}
 		for (const other of clusters) other.isDefault = other.id === c.id;
 		return view(c);

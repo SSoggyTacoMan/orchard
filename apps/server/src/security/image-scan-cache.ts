@@ -44,7 +44,7 @@ const FAILURE_REASON: Record<HarborScanError['kind'], ScanReason> = {
 };
 
 function keyOf(ref: HarborImageRef): string {
-  return `${ref.repository}@${ref.reference}`;
+  return `${ref.project}/${ref.repository}@${ref.reference}`;
 }
 
 function failureOf(err: unknown): ScanReason {

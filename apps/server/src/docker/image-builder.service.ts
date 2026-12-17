@@ -110,6 +110,8 @@ import { isUnseenTerminalSignal, remainingIntervalMs } from './build-poll-pacing
 import { readPodLog } from '../kubernetes/pod-log-text';
 import { platformRegistryApi } from './registry-api';
 import { deleteTags, platformImage } from './registry-prune.service';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import { registryProjectForDeployment, registryProjects } from './registry-project';
 import {
   ALPINE_GIT_IMAGE,
   ALPINE_IMAGE,
@@ -159,6 +161,7 @@ interface BuildJobOptions {
   // an unlucky pod gets a second attempt and a broken node still fails fast.
   sandboxRetried?: boolean;
   builder?: 'kubernetes' | 'depot' | 'firecracker';
+  registryProject?: string;
 }
 
 export interface BuildJobStatus {
@@ -264,8 +267,6 @@ export class ImageBuilderService {
       : this.harborRegistryPush;
 
   private readonly harborRegistryPull = process.env.DOCKER_REGISTRY_PULL || '';
-
-  private readonly harborProject = process.env.REGISTRY_PROJECT || 'orchard';
 
   private readonly registrySecretName =
     process.env.REGISTRY_PULL_SECRET_NAME || 'harbor-registry-creds';
@@ -441,11 +442,25 @@ export class ImageBuilderService {
     @Optional() private readonly firecracker?: FirecrackerClient,
     @Optional() private readonly registryCredentials?: RegistryCredentialsService,
     @Optional() private readonly buildCache?: BuildCacheService,
-    @Optional() private readonly kubernetes?: KubernetesService
+    @Optional() private readonly kubernetes?: KubernetesService,
+    @Optional() private readonly clusters?: ClusterRegistryService
   ) {
     this.initKubeConfig();
     logBuildPosture(this.builderPosture, this.builderRuntimeClass);
     this.logS3CacheRoute();
+  }
+
+  private async projectFor(
+    options: Pick<BuildJobOptions, 'registryProject' | 'deploymentId'>
+  ): Promise<string> {
+    return (
+      options.registryProject ??
+      registryProjectForDeployment(this.prisma, this.clusters, options.deploymentId)
+    );
+  }
+
+  private ownedProjects(): Set<string> {
+    return new Set(registryProjects(this.clusters).keys());
   }
 
   private async emitBuildChanged(deploymentId: string | undefined) {
@@ -1554,6 +1569,7 @@ exit $EXIT_CODE
       localContextUrl
     } = options;
     assertSafeBuildInputs({ branch, dockerfilePath, target });
+    const registryProject = await this.projectFor(options);
 
     // Filter once, here, so every consumer below agrees on the set: the ARG
     // declarations, the build args, the Railpack secrets that read the
@@ -1608,7 +1624,7 @@ exit $EXIT_CODE
     }
     const buildkitAuthSecret =
       jobDockerConfigSecret ?? (this.sidecarPushEnabled ? null : this.registrySecretName);
-    const fullImageName = `${this.harborRegistryPush}/${this.harborProject}/${imageName}:${tag}`;
+    const fullImageName = `${this.harborRegistryPush}/${registryProject}/${imageName}:${tag}`;
 
     const buildMethodLabel = buildType === 'railpack' ? 'Railpack' : 'Dockerfile';
     const builderLabel = buildWithDepot ? 'Super Builds' : 'BuildKit';
@@ -2471,7 +2487,7 @@ exit $rc`
                   ${JSON.stringify(jobName)}::jsonb
                 ),
                 '{__image}',
-                ${JSON.stringify(`${this.harborRegistryPull}/${this.harborProject}/${imageName}:${tag}`)}::jsonb
+                ${JSON.stringify(`${this.harborRegistryPull}/${registryProject}/${imageName}:${tag}`)}::jsonb
               ),
               "updated_at" = (NOW() AT TIME ZONE 'UTC')
           WHERE "id" = ${deploymentId}::uuid
@@ -3864,8 +3880,9 @@ fi
     }
   }
 
-  async buildAndPush(options: BuildJobOptions): Promise<string> {
+  async buildAndPush(requested: BuildJobOptions): Promise<string> {
     assertBuildRegistryConfigured();
+    const options = { ...requested, registryProject: await this.projectFor(requested) };
     const owned = this.trackBuildSecrets(options);
     try {
       return await this.runBuildAndPush(options);
@@ -3948,7 +3965,7 @@ fi
       console.log(`[ImageBuilder] Created build job: ${jobName}`);
 
       await this.waitForBuildJob(jobName, deploymentId, undefined, {
-        expectedImage: `${this.harborRegistryPull}/${this.harborProject}/${imageName}:${tag}`
+        expectedImage: `${this.harborRegistryPull}/${options.registryProject}/${imageName}:${tag}`
       });
 
       if (deploymentId && !this.buildkitPushDetected.has(jobName)) {
@@ -3967,7 +3984,7 @@ fi
       this.buildkitPushDetected.delete(jobName);
       this.buildkitBuildingDetected.delete(jobName);
 
-      const fullImagePath = `${this.harborRegistryPull}/${this.harborProject}/${imageName}:${tag}`;
+      const fullImagePath = `${this.harborRegistryPull}/${options.registryProject}/${imageName}:${tag}`;
 
       console.log(`[ImageBuilder] Build completed successfully: ${fullImagePath}`);
       const imageRef = fullImagePath.split('/').slice(-1)[0] || fullImagePath;
@@ -4160,7 +4177,8 @@ fi
       throw new BadRequestException('Repository URL must be a plain https:// URL');
     }
 
-    const pushRef = `${ImageBuilderService.FC_PUSH_HOST}/${this.harborProject}/${imageName}:${tag}`;
+    const registryProject = await this.projectFor(options);
+    const pushRef = `${ImageBuilderService.FC_PUSH_HOST}/${registryProject}/${imageName}:${tag}`;
     const buildctlArgs = this.generateBuildctlArgs({
       dockerfilePath,
       fullImageName: pushRef,
@@ -4217,7 +4235,7 @@ fi
       id: `${(deploymentId ?? imageName).slice(0, 40)}-${crypto.randomBytes(4).toString('hex')}`,
       deploymentId: deploymentId ?? '',
       tenant: cacheTenantKey || deploymentId || imageName,
-      repository: `${this.harborProject}/${imageName}`,
+      repository: `${registryProject}/${imageName}`,
       source: localContextUrl
         ? { kind: 'context', contextUrl: localContextUrl }
         : { kind: 'git', cloneUrl: withCloneCredentials(parsedRepo!, accessToken), branch },
@@ -4227,7 +4245,7 @@ fi
     };
     return {
       request,
-      pullRef: `${this.harborRegistryPull}/${this.harborProject}/${imageName}:${tag}`
+      pullRef: `${this.harborRegistryPull}/${registryProject}/${imageName}:${tag}`
     };
   }
 
@@ -4621,15 +4639,15 @@ fi
     try {
       const parsed = this.parseImageRef(image);
       if (!parsed?.tag) return null;
-      const { repoName, tag } = parsed;
+      const { project, repoName, tag } = parsed;
       const auth = this.getHarborAuth();
       if (!auth) return null;
-      const url = `${auth.registryUrl}/api/v2.0/projects/${this.harborProject}/repositories/${encodeURIComponent(repoName)}/artifacts/${encodeURIComponent(tag)}`;
+      const url = `${auth.registryUrl}/api/v2.0/projects/${project}/repositories/${encodeURIComponent(repoName)}/artifacts/${encodeURIComponent(tag)}`;
       const response = await fetch(url, { headers: { Authorization: auth.authHeader } }).catch(
         () => null
       );
       if (response?.ok) return true;
-      const manifest = await this.manifestStatus(repoName, tag, auth.authHeader);
+      const manifest = await this.manifestStatus(project, repoName, tag, auth.authHeader);
       if (manifest === 200) return true;
       if (manifest === 404 || response?.status === 404) return false;
       return null;
@@ -4639,6 +4657,7 @@ fi
   }
 
   private async manifestStatus(
+    project: string,
     repoName: string,
     tag: string,
     authHeader: string
@@ -4647,28 +4666,26 @@ fi
     if (!host) return null;
     const scheme = this.plainHttpRegistries.has(host) ? 'http' : 'https';
     const response = await fetch(
-      `${scheme}://${host}/v2/${this.harborProject}/${repoName}/manifests/${encodeURIComponent(tag)}`,
+      `${scheme}://${host}/v2/${project}/${repoName}/manifests/${encodeURIComponent(tag)}`,
       { method: 'HEAD', headers: { Authorization: authHeader, Accept: MANIFEST_ACCEPT } }
     ).catch(() => null);
     return response ? response.status : null;
-  }
-
-  getImagePath(imageName: string, tag = 'latest'): string {
-    return `${this.harborRegistryPull}/${this.harborProject}/${imageName}:${tag}`;
   }
 
   /**
    * Parse an image string (e.g. registry.example.com/orchard/namespace-name:tag)
    * and return the repo name (without project prefix) and tag.
    */
-  private parseImageRef(image: string): { repoName: string; tag: string | null } | null {
+  private parseImageRef(
+    image: string
+  ): { project: string; repoName: string; tag: string | null } | null {
     const parsed = parseImageRef(image);
     if (!parsed?.host) return null;
     const hosts = [this.harborRegistryPush, this.harborRegistryPull, this.pusherRegistryHost];
     if (!hosts.some((host) => host && sameRegistryHost(parsed.host!, host))) return null;
     const [project, repoName, ...rest] = parsed.repository.split('/');
-    if (rest.length > 0 || !repoName || project !== this.harborProject) return null;
-    return { repoName, tag: parsed.tag };
+    if (rest.length > 0 || !repoName || !this.ownedProjects().has(project)) return null;
+    return { project, repoName, tag: parsed.tag };
   }
 
   private getHarborAuth(): { authHeader: string; registryUrl: string } | null {
@@ -4687,11 +4704,15 @@ fi
     return { authHeader, registryUrl };
   }
 
-  private async deleteRepositoryTags(repoName: string, authHeader: string): Promise<void> {
+  private async deleteRepositoryTags(
+    project: string,
+    repoName: string,
+    authHeader: string
+  ): Promise<void> {
     const host = this.harborRegistryPush;
     if (!host) return;
     const scheme = this.plainHttpRegistries.has(host) ? 'http' : 'https';
-    const base = `${scheme}://${host}/v2/${this.harborProject}/${repoName}`;
+    const base = `${scheme}://${host}/v2/${project}/${repoName}`;
     const headers = { Authorization: authHeader };
     const list = await fetch(`${base}/tags/list`, { headers });
     if (!list.ok) return;
@@ -4715,12 +4736,12 @@ fi
     try {
       const parsed = this.parseImageRef(image);
       if (!parsed) return;
-      const { repoName } = parsed;
+      const { project, repoName } = parsed;
 
       const auth = this.getHarborAuth();
       if (!auth) return;
 
-      const deleteUrl = `${auth.registryUrl}/api/v2.0/projects/${this.harborProject}/repositories/${encodeURIComponent(repoName)}`;
+      const deleteUrl = `${auth.registryUrl}/api/v2.0/projects/${project}/repositories/${encodeURIComponent(repoName)}`;
 
       const response = await fetch(deleteUrl, {
         method: 'DELETE',
@@ -4728,15 +4749,13 @@ fi
       }).catch(() => null);
 
       if (response?.ok) {
-        console.log(
-          `[ImageBuilder] Deleted repository from registry: ${this.harborProject}/${repoName}`
-        );
+        console.log(`[ImageBuilder] Deleted repository from registry: ${project}/${repoName}`);
       } else if (!response || response.status === 404) {
-        await this.deleteRepositoryTags(repoName, auth.authHeader);
+        await this.deleteRepositoryTags(project, repoName, auth.authHeader);
       } else {
         const body = await response.text();
         console.error(
-          `[ImageBuilder] Failed to delete repository: ${this.harborProject}/${repoName}, status: ${response.status}, body: ${body}`
+          `[ImageBuilder] Failed to delete repository: ${project}/${repoName}, status: ${response.status}, body: ${body}`
         );
       }
     } catch (error) {
@@ -4748,8 +4767,9 @@ fi
     const api = platformRegistryApi();
     if (!api) return;
     const byRepository = new Map<string, string[]>();
+    const owned = this.ownedProjects();
     for (const image of images) {
-      const target = platformImage(image);
+      const target = platformImage(image, process.env, owned);
       if (!target?.tag) {
         console.warn(`[ImageBuilder] Not deleting an image Orchard didn't build: ${image}`);
         continue;
@@ -4778,7 +4798,8 @@ fi
   async deleteRepositoriesFromRegistry(images: string[]): Promise<void> {
     const seenRepos = new Set<string>();
     for (const image of images) {
-      const repoName = this.parseImageRef(image)?.repoName;
+      const parsed = this.parseImageRef(image);
+      const repoName = parsed ? `${parsed.project}/${parsed.repoName}` : null;
       if (repoName && !seenRepos.has(repoName)) {
         seenRepos.add(repoName);
         await this.deleteRepositoryFromRegistry(image);

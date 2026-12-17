@@ -96,6 +96,7 @@ import {
 import { k8sErrorMessage, k8sHttpException } from './k8s-error';
 import { livenessProbe, probesFor, readinessProbe, startupProbe } from './probes';
 import { pinToBuildArch } from '../docker/build-platform';
+import { registryProjectOfNamespace } from '../docker/registry-project';
 import {
   MANAGED_VOLUMES_ANNOTATION,
   recordedVolumeNames,
@@ -902,7 +903,12 @@ export class K8sWorkloadService {
       pool: options.pool,
       override: options.placementOverride
     });
-    const affinity = pinToBuildArch(placement.affinity, cleanImage) ?? null;
+    const affinity =
+      pinToBuildArch(
+        placement.affinity,
+        cleanImage,
+        await registryProjectOfNamespace(this.clusters, cleanNamespace)
+      ) ?? null;
     await this.assertDeviceRoomToCreate({
       name: cleanName,
       namespace: cleanNamespace,

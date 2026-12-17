@@ -32,14 +32,14 @@ export function imageAllowedInNamespace(
   image: string,
   meta: NamespaceRegistryMeta,
   hosts: string[],
-  registryProject: string
+  registryProject: string | null
 ): boolean {
   const ref = parseImageRef(image);
   if (!ref?.host) return true;
   if (isLoopbackHost(ref.host)) return false;
   if (!hosts.some((host) => sameRegistryHost(ref.host!, host))) return true;
   const parts = ref.repository.split('/');
-  if (parts.length !== 2 || parts[0] !== registryProject) return false;
+  if (registryProject === null || parts.length !== 2 || parts[0] !== registryProject) return false;
   const repo = parts[1];
   if (!repo.startsWith(`${meta.prefix}-`)) return false;
   const own = (meta.own ?? '').split(',').filter(Boolean);
@@ -48,18 +48,19 @@ export function imageAllowedInNamespace(
 }
 
 export function registryPolicyBlockers(
-  projects: { namespace: string; images: string[] }[],
+  projects: { namespace: string; images: string[]; registryProject?: string | null }[],
   meta: Map<string, NamespaceRegistryMeta>,
   hosts: string[],
-  registryProject: string,
+  registryProject: string | null,
   pinnedImages: string[] = []
 ): string[] {
   const blockers: string[] = [];
   for (const project of projects) {
     const projectMeta = meta.get(project.namespace);
     if (!projectMeta) continue;
+    const own = project.registryProject === undefined ? registryProject : project.registryProject;
     for (const image of project.images) {
-      if (!imageAllowedInNamespace(image, projectMeta, hosts, registryProject)) {
+      if (!imageAllowedInNamespace(image, projectMeta, hosts, own)) {
         blockers.push(`${project.namespace}: ${image}`);
       }
     }
@@ -82,7 +83,7 @@ function annotationList(key: string): string {
   return `has(${annotations}) && ${celString(key)} in ${annotations} ? ${annotations}[${celString(key)}].split(',') : []`;
 }
 
-export function registryImagePolicy(hosts: string[], registryProject: string): object {
+export function registryImagePolicy(hosts: string[], registryProject: string | null): object {
   const platformHosts = [...new Set(hosts.flatMap(platformHostVariants))].map(celString).join(', ');
   const repo = "i.lowerAscii().split('/')[2].split('@')[0].split(':')[0]";
   const ownRepo = [
@@ -92,7 +93,9 @@ export function registryImagePolicy(hosts: string[], registryProject: string): o
   const onPlatform = "variables.hosts.exists(h, h == i.lowerAscii().split('/')[0])";
   const allowed = [
     "!i.lowerAscii().split('/')[0].matches('^(localhost\\\\.?|127(\\\\.[0-9]+){0,3}\\\\.?|0(\\\\.0){0,3}\\\\.?|\\\\[::1?\\\\]|\\\\[::ffff:[0-9a-f:.]+\\\\])(:[0-9]+)?$')",
-    `(!${onPlatform} || (i.split('/').size() == 3 && i.lowerAscii().split('/')[1] == ${celString(registryProject)} && ${ownRepo}))`
+    registryProject === null
+      ? `!${onPlatform}`
+      : `(!${onPlatform} || (i.split('/').size() == 3 && i.lowerAscii().split('/')[1] == ${celString(registryProject)} && ${ownRepo}))`
   ].join(' && ');
   return {
     apiVersion: 'admissionregistration.k8s.io/v1',

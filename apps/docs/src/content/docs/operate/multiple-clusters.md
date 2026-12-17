@@ -278,6 +278,7 @@ Builds stay on the home cluster, and every image goes to the home registry. Each
 - Images for organizations on a cluster are pushed to that cluster's project.
 - The registry image policy on each cluster only admits images from that cluster's project.
 - Two clusters cannot share a project. The home cluster's project is `REGISTRY_PROJECT`, `orchard` by default.
+- A cluster's project cannot change while environments run on it, because their pods pull their images from it.
 
 A member without a registry project cannot take organizations, and Orchard refuses to build images for it.
 

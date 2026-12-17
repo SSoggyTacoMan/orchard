@@ -105,3 +105,15 @@ test('server messages become lines', () => {
 	assert.deepEqual(errorLines({ message: ['a', 'b'] }, 'x'), ['a', 'b']);
 	assert.deepEqual(errorLines(null, 'x'), ['x']);
 });
+
+test('a member sets its own registry project instead of inheriting home', () => {
+	assert.equal(settingPlaceholder(field('registryProject'), true), 'Inherits REGISTRY_PROJECT');
+	assert.equal(settingPlaceholder(field('registryProject'), false), 'orchard-fra');
+	assert.equal(fieldError(field('registryProject'), 'orchard-fra'), null);
+	assert.equal(fieldError(field('registryProject'), ''), null);
+	assert.ok(fieldError(field('registryProject'), '-fra'));
+	assert.ok(fieldError(field('registryProject'), 'orchard/fra'));
+	const saved = draftFromSettings({ registryProject: 'orchard-fra' });
+	assert.deepEqual(settingsFromDraft(saved), { registryProject: 'orchard-fra' });
+	assert.equal(groupDirty(group('registry'), { ...saved, registryProject: 'x' }, saved), true);
+});
