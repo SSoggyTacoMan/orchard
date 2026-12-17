@@ -13,11 +13,11 @@ It stays off until you turn it on, and it needs HAProxy as the ingress controlle
 
 Trust comes from how the connection arrives, never from a header the client could send.
 
-| Arrives on                                                   | Treated as | Client address from |
-| ------------------------------------------------------------ | ---------- | ------------------- |
-| The edge port, with Orchard's origin pull client certificate | Cloudflare | `CF-Connecting-IP`  |
-| Port 443, with the app's Vercel token                        | Vercel     | `X-Real-IP`         |
-| Anything else                                                | Direct     | The TCP peer        |
+| Arrives on                                                   | Treated as | Client address from      |
+| ------------------------------------------------------------ | ---------- | ------------------------ |
+| The edge port, with Orchard's origin pull client certificate | Cloudflare | `CF-Connecting-IP`       |
+| Port 443, with the app's Vercel token                        | Vercel     | `X-Vercel-Forwarded-For` |
+| Anything else                                                | Direct     | The TCP peer             |
 
 The ingress controller removes every other client address header, then sets `X-Real-IP` and `X-Forwarded-For` from the trusted address and adds `X-Orchard-Via` with the path the request took. `/.well-known/orchard-edge` on any domain answers with that path and address, which is what Orchard's checks use.
 
