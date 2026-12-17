@@ -10,6 +10,7 @@
 		Skeleton,
 		Stack,
 		StatusBadge,
+		ToggleRow,
 		statusMeta,
 		type CheckItem
 	} from '$lib/components/ui';
@@ -21,13 +22,19 @@
 		loading = false,
 		error = null,
 		switching = false,
-		onKillSwitch
+		autoProtectLocked = false,
+		savingAutoProtect = false,
+		onKillSwitch,
+		onAutoProtect
 	}: {
 		status: EdgeStatus | null;
 		loading?: boolean;
 		error?: string | null;
 		switching?: boolean;
+		autoProtectLocked?: boolean;
+		savingAutoProtect?: boolean;
 		onKillSwitch: (enabled: boolean) => void;
+		onAutoProtect: (enabled: boolean) => void;
 	} = $props();
 
 	let confirmOpen = $state(false);
@@ -167,7 +174,18 @@
 			{/if}
 			<CheckList items={checks} label="Edge protection" />
 			{#if live}
-				<SettingsList label="Kill switch">
+				<SettingsList label="Edge settings">
+					{#if status.configured}
+						<ToggleRow
+							checked={status.autoProtect}
+							label="Lock Cloudflare domains automatically"
+							hint={autoProtectLocked
+								? 'Set by the environment'
+								: 'Domains that go through Cloudflare get locked to it, and unlocked when they stop.'}
+							disabled={autoProtectLocked || savingAutoProtect}
+							onchange={() => onAutoProtect(!status?.autoProtect)}
+						/>
+					{/if}
 					<ActionRow label="Kill switch">
 						<Button
 							variant="secondary"

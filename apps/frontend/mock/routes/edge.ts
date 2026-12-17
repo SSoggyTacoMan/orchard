@@ -206,6 +206,7 @@ export function edgeRoutes(r: Router, { store }: MockContext) {
 		fallbackOrigin: { host: EDGE_TARGET, status: 'active' },
 		gate: gateFor('haproxy'),
 		killSwitch: false,
+		autoProtect: true,
 		edgeTarget: EDGE_TARGET as string | null,
 		directTarget: DIRECT_TARGET as string | null,
 		vercel: { connected: true, teamId: 'team_gUyibHqOWrQfv3PDfEUpB45J' as string | null },

@@ -102,6 +102,7 @@ export interface EdgeStatus {
 	fallbackOrigin: { host: string; status: string } | null;
 	gate: { adapter: GateAdapterId; mtls: boolean; header: boolean };
 	killSwitch: boolean;
+	autoProtect: boolean;
 	edgeTarget: string | null;
 	directTarget: string | null;
 	vercel: { connected: boolean; teamId: string | null };

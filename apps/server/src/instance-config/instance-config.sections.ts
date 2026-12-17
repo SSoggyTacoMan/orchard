@@ -162,6 +162,7 @@ export const EDGE = section(
     { name: 'edgeTarget', env: 'EDGE_TARGET' },
     { name: 'directTarget', env: 'EDGE_DIRECT_TARGET' },
     { name: 'killSwitch', env: 'EDGE_KILL_SWITCH', bool: true, fallback: false },
+    { name: 'autoProtect', env: 'EDGE_AUTO_PROTECT', bool: true, fallback: false },
     { name: 'gateAdapter', env: 'EDGE_GATE_ADAPTER' },
     { name: 'edgePort', env: 'EDGE_ORIGIN_PORT' },
     { name: 'gateConfigMap', env: 'EDGE_GATE_CONFIGMAP' },
@@ -185,7 +186,7 @@ export const EDGE = section(
         throw new Error(`${name} must look like namespace/name`);
       }
     }
-    for (const name of ['enabled', 'killSwitch']) {
+    for (const name of ['enabled', 'killSwitch', 'autoProtect']) {
       const value = values[name];
       if (value && !['true', 'false'].includes(value.toLowerCase())) {
         throw new Error(`${name} must be true or false`);

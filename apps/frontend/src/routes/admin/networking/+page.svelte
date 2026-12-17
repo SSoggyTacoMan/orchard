@@ -31,6 +31,7 @@
 	let edgeSection = $state<TunnelSection | null>(null);
 	let vercelDraft = $state<Record<string, string>>({});
 	let savingVercel = $state(false);
+	let savingAutoProtect = $state(false);
 
 	let loading = $state(true);
 	let refreshing = $state(false);
@@ -182,6 +183,30 @@
 		}
 	}
 
+	async function autoProtect(enabled: boolean) {
+		savingAutoProtect = true;
+		try {
+			const response = await apiFetch('/apiv1/admin/instance-config/edge', {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ autoProtect: String(enabled) })
+			});
+			if (!response.ok) {
+				const body = await response.json().catch(() => ({}));
+				throw new Error(body?.message || "Couldn't save");
+			}
+			seedVercel(await response.json());
+			await loadEdge();
+		} catch (e) {
+			toasts.add({
+				title: e instanceof Error ? e.message : "Couldn't save",
+				color: 'error'
+			});
+		} finally {
+			savingAutoProtect = false;
+		}
+	}
+
 	async function killSwitch(enabled: boolean) {
 		switching = true;
 		try {
@@ -224,7 +249,16 @@
 
 <TunnelCard state={tunnel} {section} bind:draft {saving} {routing} onSave={save} onRoute={route} />
 
-<EdgeCard status={edge} {loading} error={edgeError} {switching} onKillSwitch={killSwitch} />
+<EdgeCard
+	status={edge}
+	{loading}
+	error={edgeError}
+	{switching}
+	{savingAutoProtect}
+	autoProtectLocked={!!edgeSection?.lockedFields.includes('autoProtect')}
+	onKillSwitch={killSwitch}
+	onAutoProtect={autoProtect}
+/>
 
 <VercelCard
 	section={edgeSection}

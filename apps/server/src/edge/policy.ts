@@ -126,7 +126,7 @@ export function checkProviderChange(
   return { ok: true, riskOrigin: option.riskReason ? facts.origin : null };
 }
 
-export type DriftReason = 'stacked_vercel' | 'stacked_cloudflare' | 'dns_moved';
+export type DriftReason = 'stacked_vercel' | 'stacked_cloudflare' | 'dns_moved' | 'left_cloudflare';
 
 export interface DriftInput {
   provider: EdgeProvider;
@@ -140,6 +140,7 @@ export function driftToDirect(input: DriftInput): DriftReason | null {
   const { facts } = input;
   if (input.provider === 'cloudflare') {
     if (pointsAtVercel(facts)) return 'stacked_vercel';
+    if (facts.path === 'direct') return 'left_cloudflare';
     if (facts.origin === 'orchard') return null;
     if (facts.kind === 'saas' && facts.path === 'unresolved') return null;
     return 'dns_moved';
@@ -181,4 +182,40 @@ export function probeMatches(provider: EdgeProvider, via: string | null): boolea
   if (!via) return false;
   if (provider === 'cloudflare') return via === 'cloudflare' || via === 'cloudflare-o2o';
   return via === provider;
+}
+
+export interface AutoProtectInput {
+  provider: EdgeProvider;
+  appliedProvider: EdgeProvider | null;
+  lockMode: LockMode;
+  probeOk: boolean | null;
+  probeVia: string | null;
+  facts: DomainFacts;
+  definitive: boolean;
+  gate: GateFacts;
+  cloudflareReady: boolean;
+}
+
+export type AutoProtectStep = 'use_cloudflare' | 'lock' | null;
+
+export function autoProtectStep(input: AutoProtectInput): AutoProtectStep {
+  const { facts } = input;
+  if (facts.kind !== 'zone') return null;
+  if (input.provider === 'direct') {
+    if (!input.definitive || facts.path !== 'cloudflare' || facts.origin !== 'orchard') return null;
+    const option = cloudflareOption(facts, input.gate, { cloudflareReady: input.cloudflareReady });
+    return option.allowed ? 'use_cloudflare' : null;
+  }
+  if (input.provider !== 'cloudflare' || input.lockMode !== 'off') return null;
+  const lock = lockAvailability(
+    {
+      provider: input.provider,
+      appliedProvider: input.appliedProvider,
+      probeOk: input.probeOk,
+      probeVia: input.probeVia,
+      gate: input.gate
+    },
+    'enforce'
+  );
+  return lock.available ? 'lock' : null;
 }

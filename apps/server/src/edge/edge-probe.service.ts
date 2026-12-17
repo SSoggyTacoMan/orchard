@@ -95,6 +95,8 @@ export class EdgeProbeService {
 
   private running = false;
 
+  private suspect: ((ingressIds: string[]) => Promise<unknown>) | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: InstanceConfigService,
@@ -117,6 +119,10 @@ export class EdgeProbeService {
     }
   }
 
+  onLockFailing(handler: (ingressIds: string[]) => Promise<unknown>): void {
+    this.suspect = handler;
+  }
+
   async runFor(ingressIds: string[], probe: HttpProbe = httpsProbe): Promise<void> {
     if (ingressIds.length === 0) return;
     await this.runAll(probe, ingressIds);
@@ -130,6 +136,7 @@ export class EdgeProbeService {
       },
       select: {
         id: true,
+        ingressId: true,
         host: true,
         provider: true,
         lockMode: true,
@@ -148,6 +155,7 @@ export class EdgeProbeService {
       }
     });
     const changed: EdgeEventTarget[] = [];
+    const failingLocks: string[] = [];
     const directTarget =
       (this.config.value(EDGE, 'directTarget') || '').trim() ||
       (this.config.value(INGRESS, 'cname') || '').trim() ||
@@ -196,11 +204,18 @@ export class EdgeProbeService {
           ) {
             changed.push(row.ingress);
           }
+          if (!outcome.ok && row.lockMode === 'enforce') failingLocks.push(row.ingressId);
           const tags = [`edge_host:${normalizeHost(row.host)}`, `edge_provider:${row.provider}`];
           gauge('orchard.edge.probe_ok', outcome.ok ? 1 : 0, tags);
           if (outcome.ms !== null) gauge('orchard.edge.probe_ms', outcome.ms, tags);
         }
       })
     );
+    this.events.emitEdge(changed);
+    if (failingLocks.length > 0 && this.suspect) {
+      await this.suspect(failingLocks).catch((e: Error) =>
+        this.logger.warn(`edge recheck after failed probes failed: ${e.message}`)
+      );
+    }
   }
 }

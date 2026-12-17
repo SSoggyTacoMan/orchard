@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   REASONS,
+  autoProtectStep,
   checkProviderChange,
   driftToDirect,
   lockAvailability,
@@ -239,6 +240,29 @@ test('drift: a cloudflare host that moves away from Orchard is always reverted',
   );
 });
 
+test('drift: a cloudflare host whose record goes grey is reverted, even pointing at Orchard', () => {
+  for (const kind of ['zone', 'saas'] as const) {
+    assert.equal(
+      driftToDirect({
+        provider: 'cloudflare',
+        riskOrigin: null,
+        facts: facts({ path: 'direct', origin: 'orchard', kind }),
+        definitive: true
+      }),
+      'left_cloudflare'
+    );
+  }
+  assert.equal(
+    driftToDirect({
+      provider: 'cloudflare',
+      riskOrigin: null,
+      facts: facts({ path: 'direct', origin: 'orchard', kind: 'zone' }),
+      definitive: false
+    }),
+    null
+  );
+});
+
 test('drift: a vercel domain pointing anywhere but Cloudflare stays put', () => {
   for (const path of ['elsewhere', 'vercel', 'direct', 'unresolved'] as const) {
     assert.equal(
@@ -340,4 +364,87 @@ test('a domain that was never checked says so instead of claiming it is not at O
   assert.equal(options.direct.allowed, true);
   const current = providerOptions(f, haproxy, { ...ready, current: 'cloudflare' });
   assert.equal(current.cloudflare.allowed, true);
+});
+
+const orangeZone = facts({
+  path: 'cloudflare',
+  origin: 'orchard',
+  seenCloudflare: true,
+  kind: 'zone',
+  checked: true
+});
+const autoBase = {
+  provider: 'direct' as const,
+  appliedProvider: null,
+  lockMode: 'off' as const,
+  probeOk: null,
+  probeVia: null,
+  facts: orangeZone,
+  definitive: true,
+  gate: haproxy,
+  cloudflareReady: true
+};
+
+test('auto-protect: a proxied zone host at Orchard moves to Cloudflare', () => {
+  assert.equal(autoProtectStep(autoBase), 'use_cloudflare');
+});
+
+test('auto-protect: only a definitive, proxied, Orchard-bound zone host moves', () => {
+  const cases = [
+    { ...autoBase, definitive: false },
+    { ...autoBase, facts: { ...orangeZone, kind: 'saas' as const } },
+    { ...autoBase, facts: { ...orangeZone, path: 'direct' as const, seenCloudflare: false } },
+    { ...autoBase, facts: { ...orangeZone, origin: 'other' as const } },
+    { ...autoBase, facts: { ...orangeZone, origin: 'unknown' as const } },
+    { ...autoBase, facts: { ...orangeZone, origin: 'vercel' as const, seenVercel: true } },
+    { ...autoBase, facts: { ...orangeZone, checked: false } },
+    { ...autoBase, cloudflareReady: false },
+    { ...autoBase, gate: traefik }
+  ];
+  for (const input of cases) assert.equal(autoProtectStep(input), null);
+});
+
+test('auto-protect: locks once the provider is applied and a probe arrives via Cloudflare', () => {
+  const placed = { ...autoBase, provider: 'cloudflare' as const };
+  assert.equal(autoProtectStep(placed), null);
+  assert.equal(autoProtectStep({ ...placed, appliedProvider: 'cloudflare' }), null);
+  assert.equal(
+    autoProtectStep({
+      ...placed,
+      appliedProvider: 'cloudflare',
+      probeOk: true,
+      probeVia: 'direct'
+    }),
+    null
+  );
+  assert.equal(
+    autoProtectStep({
+      ...placed,
+      appliedProvider: 'cloudflare',
+      probeOk: true,
+      probeVia: 'cloudflare'
+    }),
+    'lock'
+  );
+});
+
+test('auto-protect: leaves observe, enforce and vercel alone', () => {
+  const confirmed = {
+    ...autoBase,
+    provider: 'cloudflare' as const,
+    appliedProvider: 'cloudflare' as const,
+    probeOk: true,
+    probeVia: 'cloudflare'
+  };
+  assert.equal(autoProtectStep({ ...confirmed, lockMode: 'observe' }), null);
+  assert.equal(autoProtectStep({ ...confirmed, lockMode: 'enforce' }), null);
+  assert.equal(
+    autoProtectStep({
+      ...confirmed,
+      provider: 'vercel',
+      appliedProvider: 'vercel',
+      probeVia: 'vercel'
+    }),
+    null
+  );
 });

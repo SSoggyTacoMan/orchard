@@ -3,7 +3,8 @@ import {
   ConflictException,
   Injectable,
   Logger,
-  NotFoundException
+  NotFoundException,
+  OnModuleInit
 } from '@nestjs/common';
 import { Prisma, type EdgeHostname } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -36,6 +37,7 @@ import { selectGate, type EdgeGate } from './gate';
 import { mergePresets, parsePresetsPatch } from './presets';
 import {
   checkProviderChange,
+  autoProtectStep,
   driftToDirect,
   type ChangeVerdict,
   lockAvailability,
@@ -73,6 +75,7 @@ interface EdgeContext {
   snapshot: CloudflareSnapshot | null;
   gate: EdgeGate;
   killSwitch: boolean;
+  autoProtect: boolean;
   edgeTarget: string | null;
   directTarget: string | null;
   kind: KindContext;
@@ -104,6 +107,7 @@ interface DetectionChange {
   path: EdgePath;
   provider: EdgeProvider;
   reverted: string | null;
+  automatic?: boolean;
 }
 
 async function pool<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -134,7 +138,7 @@ function rowFacts(row: EdgeHostname | null, kind: EdgeKind): DomainFacts {
 }
 
 @Injectable()
-export class EdgeService {
+export class EdgeService implements OnModuleInit {
   private readonly logger = new Logger(EdgeService.name);
 
   private dns: DnsLookup = systemDns();
@@ -155,6 +159,10 @@ export class EdgeService {
     private readonly audit: AuditService
   ) {}
 
+  onModuleInit(): void {
+    this.probes.onLockFailing((ids) => this.recheck(ids));
+  }
+
   useResolvers(dns: DnsLookup, probe: HttpProbe | null): void {
     this.dns = dns;
     this.probe = probe;
@@ -173,12 +181,14 @@ export class EdgeService {
       (this.config.value(INGRESS, 'cname') || '').trim() ||
       null;
     const enabled = this.config.flag(EDGE, 'enabled');
+    const killSwitch = this.config.flag(EDGE, 'killSwitch');
     return {
       configured,
       enabled,
       snapshot,
       gate: selectGate(this.config.value(EDGE, 'gateAdapter')),
-      killSwitch: this.config.flag(EDGE, 'killSwitch'),
+      killSwitch,
+      autoProtect: enabled && !killSwitch && this.config.flag(EDGE, 'autoProtect'),
       edgeTarget,
       directTarget,
       kind: {
@@ -213,6 +223,7 @@ export class EdgeService {
       fallbackOrigin: snapshot?.fallbackOrigin ?? null,
       gate: { adapter: ctx.gate.id, mtls: support.mtls, header: support.header },
       killSwitch: ctx.killSwitch,
+      autoProtect: this.config.flag(EDGE, 'autoProtect'),
       edgeTarget: ctx.edgeTarget,
       directTarget: ctx.directTarget,
       vercel: {
@@ -746,7 +757,7 @@ export class EdgeService {
     });
 
     this.emitChanges(changes);
-    if (changes.some((c) => c.reverted)) await this.sync.kick();
+    if (changes.some((c) => c.reverted || c.automatic)) await this.sync.kick();
     return checked;
   }
 
@@ -789,8 +800,56 @@ export class EdgeService {
         riskOrigin: null
       });
     }
+    const step =
+      !reverted && ctx.autoProtect
+        ? autoProtectStep({
+            provider,
+            appliedProvider: row?.appliedProvider ?? null,
+            lockMode: row?.lockMode ?? 'off',
+            probeOk: row?.probeOk ?? null,
+            probeVia: row?.probeVia ?? null,
+            facts: { ...facts, kind, checked: true },
+            definitive: facts.definitive,
+            gate: ctx.gate.supports(),
+            cloudflareReady: ctx.cloudflareReady
+          })
+        : null;
+    if (step === 'use_cloudflare') {
+      Object.assign(data, {
+        provider: 'cloudflare',
+        lockMode: 'off',
+        appliedProvider: null,
+        probeAt: null,
+        probeOk: null,
+        probeVia: null,
+        probeError: null,
+        vercelDomainOk: null,
+        vercelRecords: Prisma.JsonNull,
+        riskAcceptedAt: null,
+        riskAcceptedBy: null,
+        riskOrigin: null
+      });
+    } else if (step === 'lock') {
+      data.lockMode = 'enforce';
+    }
     const written = await this.writeRow(ingress, data);
     if (!written) return { written: false, change: null };
+
+    if (step) {
+      this.logger.log(
+        `edge ${step === 'lock' ? 'locked' : 'moved to cloudflare'} ${ingress.host} automatically`
+      );
+      void this.audit.log({
+        action: step === 'lock' ? 'edge.domain_auto_locked' : 'edge.domain_auto_protected',
+        organizationId: ingress.project.organizationId,
+        projectId: ingress.projectId,
+        deploymentId: ingress.deploymentId ?? ingress.service?.deploymentId ?? null,
+        targetType: 'ingress',
+        targetId: ingress.id,
+        targetLabel: ingress.host,
+        metadata: { path: facts.path, origin: facts.origin, previousProvider: provider }
+      });
+    }
 
     if (reverted) {
       this.logger.warn(`edge moved ${ingress.host} back to direct: ${reverted}`);
@@ -812,10 +871,16 @@ export class EdgeService {
     }
 
     const previousPath = existing && existing.host === ingress.host ? existing.detectedPath : null;
-    if (previousPath === facts.path && !reverted) return { written: true, change: null };
+    if (previousPath === facts.path && !reverted && !step) return { written: true, change: null };
     return {
       written: true,
-      change: { ingress, path: facts.path, provider: reverted ? 'direct' : provider, reverted }
+      change: {
+        ingress,
+        path: facts.path,
+        provider: reverted ? 'direct' : step === 'use_cloudflare' ? 'cloudflare' : provider,
+        reverted,
+        automatic: Boolean(step)
+      }
     };
   }
 
@@ -855,6 +920,18 @@ export class EdgeService {
             }
       );
     }
+  }
+
+  async recheck(ingressIds: string[]): Promise<number> {
+    if (ingressIds.length === 0) return 0;
+    await this.config.fresh();
+    const ctx = await this.context();
+    if (EdgeService.unavailableReason(ctx)) return 0;
+    const ingresses = await this.prisma.ingress.findMany({
+      where: { id: { in: ingressIds } },
+      select: INGRESS_SELECT
+    });
+    return this.detectAll(ingresses, ctx);
   }
 
   async refreshAll(): Promise<{ checked: number } | null> {

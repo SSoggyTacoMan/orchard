@@ -91,6 +91,15 @@ Do these in order. Each step has a check, and the next step waits for it.
 2. **Stop trusting client address headers elsewhere.** Remove `src-ip-header` from the controller config and turn on the rules that rewrite the address headers. If you do this before step 1, every proxied app sees Cloudflare's addresses instead of its visitors', and per-address limits throttle everyone together.
 3. **Lock domains.** Set a domain to Watch first and check that the log shows no `watch_miss`. Orchard offers Lock only once its check has seen traffic arrive through the edge. Then set `ORCHARD_EDGE_LOCKS=enforce`.
 
+## Lock domains automatically
+
+Turn on **Lock Cloudflare domains automatically** in **Admin > Networking > Edge protection**, or set `EDGE_AUTO_PROTECT=true`. It is off by default. Orchard then checks every domain in the zone every 10 minutes:
+
+- A domain whose proxied record points at Orchard moves to Cloudflare. Once a check sees its traffic arrive through Cloudflare, Orchard locks it.
+- A Cloudflare domain whose record stops being proxied goes back to Direct and unlocks, whether this setting is on or not. Orchard also checks a locked domain straight away when its check fails, so a record switched to DNS only answers 403 for at most a few minutes.
+
+To keep one domain unlocked, set its lock to Watch. Orchard only locks domains that are unlocked. Domains outside the zone, Vercel domains and domains that point somewhere other than Orchard are never changed. Nothing changes while the kill switch is on.
+
 ## When something breaks
 
 - **Unlock everything at once:** turn on the kill switch in **Admin > Networking > Edge protection**. Locks become Watch within a minute, with no call to Cloudflare. Traffic keeps going through Cloudflare until DNS changes.
