@@ -119,7 +119,7 @@ On the member cluster, install the `orchard-member` chart. Use the same version 
 ```bash
 helm install orchard-member oci://ghcr.io/hackclub/orchard/charts/orchard-member \
   --version <ORCHARD_VERSION> \
-  --namespace orchard \
+  --namespace orchard --create-namespace \
   --set clusterId=fra \
   --set tenant.ingressClass=<INGRESS_CLASS> \
   --set tenant.certClusterIssuer=<CLUSTER_ISSUER> \
@@ -486,7 +486,7 @@ Install the chart with the wildcard Secret readable by the server:
 ```bash
 helm install orchard-member oci://ghcr.io/hackclub/orchard/charts/orchard-member \
   --version <ORCHARD_VERSION> \
-  --namespace orchard \
+  --namespace orchard --create-namespace \
   --set clusterId=office \
   --set tenant.ingressClass=traefik \
   --set tenant.certClusterIssuer=letsencrypt-dns \
