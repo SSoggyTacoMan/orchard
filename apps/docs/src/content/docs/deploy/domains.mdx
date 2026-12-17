@@ -113,8 +113,8 @@ orchard domain update <domain-id> --host new.example.com
 
 When your instance has edge protection on, each domain in the **Network** tab has a picker: **Direct**, **Cloudflare** or **Vercel**. A domain uses one of them, never Cloudflare and Vercel together, and Orchard refuses a choice that would stack them.
 
-- **Cloudflare:** pick it, then add the DNS record Orchard shows if the domain doesn't go through Cloudflare yet.
-- **Vercel:** pick it on your own domain. Orchard sets up the Vercel project and the rewrite to this app, and shows the DNS records to add.
+- **Cloudflare:** the domain has to point at Orchard already, proxied or not. Orchard checks its DNS, so a domain that points somewhere else can't be put behind this app.
+- **Vercel:** pick it on your own domain while it points at Orchard. Orchard sets up the Vercel project and the rewrite to this app, and shows the DNS records to switch to.
 - **Lock:** in the domain's menu, **Watch** logs requests that skip the provider and **Only Cloudflare** or **Only Vercel** refuses them. Orchard offers the lock once it has seen traffic arrive through the provider.
 
 The **Firewall** card under your domains sets a protection level (Off, Standard, Strict, Under attack) and access rules (allowed IPs, blocked IPs and countries) for every domain on Cloudflare or Vercel. Rules apply within about a minute.
