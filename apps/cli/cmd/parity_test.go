@@ -472,6 +472,10 @@ var routeExclusions = map[string]string{
 	// every underlying setting already has its own CLI command
 	"GET /deployments/:id/next-steps":                  "UI-only checklist card",
 	"GET /deployments/:id/security":                    "web security tab first; CLI command to follow",
+	"GET /deployments/:id/edge":                        "web network tab first; CLI command to follow",
+	"POST /deployments/:id/edge/check":                 "web network tab first; CLI command to follow",
+	"PUT /deployments/:id/edge/presets":                "web network tab first; CLI command to follow",
+	"PUT /deployments/:id/edge/domains/:ingressId":     "web network tab first; CLI command to follow",
 	"POST /deployments/:id/security/scan":              "web security tab first; CLI command to follow",
 	"GET /projects/:id/database-security":              "project security tab summary; db security covers each database, agents use MCP",
 	"GET /observe/deployments/:id/pod-health":          "dashboard series; CLI command to follow",
