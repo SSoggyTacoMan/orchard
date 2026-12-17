@@ -11,6 +11,7 @@ import { BackupUpstreamSyncService } from './backup-upstream-sync.service';
 import { PostgresImageService } from './postgres-image.service';
 import { PublicIpPolicyService } from './public-ip-policy.service';
 import { PodFilesService } from './pod-files.service';
+import { ClusterRegistryService } from './cluster-registry.service';
 import { AuthModule } from '../auth/auth.module';
 import { PrismaModule } from '../prisma/prisma.module';
 
@@ -19,6 +20,7 @@ import { PrismaModule } from '../prisma/prisma.module';
   controllers: [KubernetesController],
   providers: [
     KubernetesService,
+    ClusterRegistryService,
     RegistryImagePolicyService,
     K8sCnpgService,
     K8sWorkloadService,
@@ -32,6 +34,7 @@ import { PrismaModule } from '../prisma/prisma.module';
   ],
   exports: [
     KubernetesService,
+    ClusterRegistryService,
     K8sCnpgService,
     K8sWorkloadService,
     K8sNetworkService,

@@ -326,6 +326,8 @@ model Organization {
   // same quotaGroupId mirror caps and aggregate usage when admission-checking.
   quotaGroupId String? @map("quota_group_id") @db.Uuid
 
+  clusterId String @default("home") @map("cluster_id") @db.VarChar(24)
+
   creator              User?                     @relation("OrganizationCreator", fields: [createdBy], references: [id], onDelete: SetNull)
   members              OrganizationMember[]
   invitations          OrganizationInvitation[]
@@ -349,8 +351,10 @@ model Organization {
   notificationEvents   NotificationEvent[]
   metricAlertRules     MetricAlertRule[]
   statusPages          StatusPage[]
+  cluster              Cluster                   @relation(fields: [clusterId], references: [id], onDelete: Restrict)
 
   @@index([quotaGroupId], map: "idx_organizations_quota_group")
+  @@index([clusterId], map: "idx_organizations_cluster")
   @@map("organizations")
 }
 
@@ -624,6 +628,7 @@ model Environment {
   // production environment this equals the project's original namespace
   // (zero-churn retrofit); new environments get a suffixed namespace.
   namespace        String   @unique @db.VarChar(100)
+  clusterId        String   @default("home") @map("cluster_id") @db.VarChar(24)
   isDefault        Boolean  @default(false) @map("is_default")
   isProduction     Boolean  @default(false) @map("is_production")
   // Per-env caps override the project's share (null = inherit project → org).
@@ -641,9 +646,11 @@ model Environment {
   jobs          Job[]
   sharedVars    EnvironmentSharedVar[]
   composeStacks ComposeStack[]
+  cluster       Cluster                @relation(fields: [clusterId], references: [id], onDelete: Restrict)
 
   @@unique([projectId, slug])
   @@index([projectId], map: "idx_environments_project")
+  @@index([clusterId], map: "idx_environments_cluster")
   @@map("environments")
 }
 
@@ -1278,6 +1285,7 @@ model DatabaseCrashState {
 
 model K8sObject {
   uid             String   @id @db.VarChar(64)
+  clusterId       String   @default("home") @map("cluster_id") @db.VarChar(24)
   apiVersion      String   @map("api_version") @db.VarChar(100)
   kind            String   @db.VarChar(60)
   namespace       String   @db.VarChar(100)
@@ -1289,15 +1297,16 @@ model K8sObject {
   // that failed is retried instead of being hidden behind a manifest that is
   // already up to date.
   derivedVersion  String?  @map("derived_version") @db.VarChar(30)
-  shard           String   @db.VarChar(40)
+  shard           String   @db.VarChar(64)
   manifest        Json     @db.JsonB
   deploymentId    String?  @map("deployment_id") @db.Uuid
   projectId       String?  @map("project_id") @db.Uuid
   databaseId      String?  @map("database_id") @db.Uuid
   jobId           String?  @map("job_id") @db.Uuid
   syncedAt        DateTime @updatedAt @map("synced_at") @db.Timestamp(6)
+  cluster         Cluster  @relation(fields: [clusterId], references: [id], onDelete: Cascade)
 
-  @@unique([kind, namespace, name, apiVersion])
+  @@unique([clusterId, kind, namespace, name, apiVersion])
   @@index([shard], map: "idx_k8s_objects_shard")
   @@index([kind, namespace], map: "idx_k8s_objects_kind_namespace")
   @@index([deploymentId], map: "idx_k8s_objects_deployment")
@@ -1308,7 +1317,7 @@ model K8sObject {
 
 model K8sObjectTombstone {
   uid      String   @id @db.VarChar(64)
-  shard    String   @db.VarChar(40)
+  shard    String   @db.VarChar(64)
   kind     String   @db.VarChar(60)
   manifest Json     @db.JsonB
   buriedAt DateTime @default(now()) @map("buried_at") @db.Timestamp(6)
@@ -1318,7 +1327,7 @@ model K8sObjectTombstone {
 }
 
 model K8sMirrorHeartbeat {
-  shard             String    @id @db.VarChar(40)
+  shard             String    @id @db.VarChar(64)
   holder            String?   @db.VarChar(120)
   lastListAt        DateTime? @map("last_list_at") @db.Timestamp(6)
   lastEventAt       DateTime? @map("last_event_at") @db.Timestamp(6)
@@ -1407,6 +1416,7 @@ model K8sWorkload {
 model K8sApplyItem {
   id            String    @id @default(uuid()) @db.Uuid
   dedupeKey     String    @unique @map("dedupe_key") @db.VarChar(300)
+  clusterId     String?   @map("cluster_id") @db.VarChar(24)
   opType        String    @map("op_type") @db.VarChar(40)
   manifest      Json?     @db.JsonB
   generation    Int       @default(1)
@@ -1421,6 +1431,7 @@ model K8sApplyItem {
   requestedById String?   @map("requested_by_id") @db.Uuid
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+  cluster       Cluster?  @relation(fields: [clusterId], references: [id], onDelete: Cascade)
 
   @@index([status, notBefore], map: "idx_k8s_apply_queue_status_not_before")
   @@index([deploymentId], map: "idx_k8s_apply_queue_deployment")
@@ -1597,39 +1608,39 @@ model EdgeHostname {
 }
 
 model EdgeVercelProject {
-  id            String    @id @default(uuid()) @db.Uuid
-  deploymentId  String    @unique @map("deployment_id") @db.Uuid
-  teamId        String?   @map("team_id") @db.VarChar(64)
-  projectId     String?   @map("project_id") @db.VarChar(64)
-  originHost    String?   @map("origin_host") @db.VarChar(255)
-  tokenSealed   String?   @map("token_sealed") @db.Text
-  tokenHash     String?   @map("token_hash") @db.VarChar(64)
-  deployedHash  String?   @map("deployed_hash") @db.VarChar(64)
-  deployedAt    DateTime? @map("deployed_at") @db.Timestamp(6)
-  firewallHash  String?   @map("firewall_hash") @db.VarChar(64)
-  status        String    @default("pending") @db.VarChar(32)
-  error         String?   @db.Text
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+  id           String    @id @default(uuid()) @db.Uuid
+  deploymentId String    @unique @map("deployment_id") @db.Uuid
+  teamId       String?   @map("team_id") @db.VarChar(64)
+  projectId    String?   @map("project_id") @db.VarChar(64)
+  originHost   String?   @map("origin_host") @db.VarChar(255)
+  tokenSealed  String?   @map("token_sealed") @db.Text
+  tokenHash    String?   @map("token_hash") @db.VarChar(64)
+  deployedHash String?   @map("deployed_hash") @db.VarChar(64)
+  deployedAt   DateTime? @map("deployed_at") @db.Timestamp(6)
+  firewallHash String?   @map("firewall_hash") @db.VarChar(64)
+  status       String    @default("pending") @db.VarChar(32)
+  error        String?   @db.Text
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
 
   @@map("edge_vercel_projects")
 }
 
 model EdgeState {
-  id              String    @id @default("edge") @db.VarChar(16)
-  listId          String?   @map("list_id") @db.VarChar(64)
-  originRuleId    String?   @map("origin_rule_id") @db.VarChar(64)
-  cfCertId        String?   @map("cf_cert_id") @db.VarChar(64)
-  cfCertSerial    String?   @map("cf_cert_serial") @db.VarChar(128)
-  cfCertExpiresAt DateTime? @map("cf_cert_expires_at") @db.Timestamp(6)
-  cfCertPrevId    String?   @map("cf_cert_prev_id") @db.VarChar(64)
-  gateData        Json?     @map("gate_data")
-  gateHash        String?   @map("gate_hash") @db.VarChar(64)
-  gateAppliedAt   DateTime? @map("gate_applied_at") @db.Timestamp(6)
+  id              String     @id @default("edge") @db.VarChar(16)
+  listId          String?    @map("list_id") @db.VarChar(64)
+  originRuleId    String?    @map("origin_rule_id") @db.VarChar(64)
+  cfCertId        String?    @map("cf_cert_id") @db.VarChar(64)
+  cfCertSerial    String?    @map("cf_cert_serial") @db.VarChar(128)
+  cfCertExpiresAt DateTime?  @map("cf_cert_expires_at") @db.Timestamp(6)
+  cfCertPrevId    String?    @map("cf_cert_prev_id") @db.VarChar(64)
+  gateData        Json?      @map("gate_data")
+  gateHash        String?    @map("gate_hash") @db.VarChar(64)
+  gateAppliedAt   DateTime?  @map("gate_applied_at") @db.Timestamp(6)
   gateReloads     DateTime[] @default([]) @map("gate_reloads") @db.Timestamp(6)
-  syncedAt        DateTime? @map("synced_at") @db.Timestamp(6)
-  syncError       String?   @map("sync_error") @db.Text
-  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+  syncedAt        DateTime?  @map("synced_at") @db.Timestamp(6)
+  syncError       String?    @map("sync_error") @db.Text
+  updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamp(6)
 
   @@map("edge_state")
 }
@@ -2782,7 +2793,8 @@ model AuditLog {
 // Cluster nodes managed by admins. Synced from Kubernetes on demand.
 model Node {
   id             String    @id @default(uuid()) @db.Uuid
-  name           String    @unique @db.VarChar(255)
+  clusterId      String    @default("home") @map("cluster_id") @db.VarChar(24)
+  name           String    @db.VarChar(255)
   labels         Json?     @db.JsonB
   // Live node taints (`spec.taints`): array of { key, value?, effect }.
   // Reflected from the cluster by the node informer; edited via patchNode.
@@ -2797,8 +2809,44 @@ model Node {
   updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
 
   assignments OrgNodeAssignment[]
+  cluster     Cluster             @relation(fields: [clusterId], references: [id], onDelete: Cascade)
 
+  @@unique([clusterId, name])
   @@map("nodes")
+}
+
+enum ClusterAuth {
+  in_cluster
+  kubeconfig
+  oidc
+
+  @@map("cluster_auth")
+}
+
+model Cluster {
+  id                String      @id @db.VarChar(24)
+  name              String      @db.VarChar(255)
+  isDefault         Boolean     @default(false) @map("is_default")
+  auth              ClusterAuth @default(kubeconfig)
+  apiServer         String?     @map("api_server") @db.VarChar(500)
+  kubeconfig        String?     @db.Text
+  kubeSystemUid     String?     @map("kube_system_uid") @db.VarChar(64)
+  kubernetesVersion String?     @map("kubernetes_version") @db.VarChar(40)
+  status            String      @default("connecting") @db.VarChar(20)
+  statusMessage     String?     @map("status_message") @db.Text
+  lastSeenAt        DateTime?   @map("last_seen_at") @db.Timestamp(6)
+  settings          Json        @default("{}") @db.JsonB
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt         DateTime    @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  organizations Organization[]
+  environments  Environment[]
+  nodes         Node[]
+  nodePools     NodePool[]
+  mirror        K8sObject[]
+  applyQueue    K8sApplyItem[]
+
+  @@map("clusters")
 }
 
 enum NodePoolAffinityMode {
@@ -2823,13 +2871,16 @@ model NodePool {
   tolerations    Json                 @default("[]") @db.JsonB
   affinityMode   NodePoolAffinityMode @default(preferred)
   userSelectable Boolean              @default(false) @map("user_selectable")
+  clusterId      String?              @map("cluster_id") @db.VarChar(24)
   createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamp(6)
 
   deployments Deployment[]
   jobs        Job[]
   databases   Database[]
+  cluster     Cluster?     @relation(fields: [clusterId], references: [id], onDelete: Cascade)
 
+  @@index([clusterId], map: "idx_node_pools_cluster")
   @@map("node_pools")
 }
 
