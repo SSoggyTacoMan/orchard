@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/hackclub/orchard/compare/graft-sdk/v1.4.3...graft-sdk/v1.5.0) (2026-12-17)
+
+
+### Features
+
+* **server:** nodes, doctor and kube door per cluster ([a6c175c](https://github.com/hackclub/orchard/commit/a6c175cc202ba8b71f62ea66aa4600827b31ec43))
+
 ## [1.4.3](https://github.com/hackclub/orchard/compare/graft-sdk/v1.4.2...graft-sdk/v1.4.3) (2026-12-17)
 
 

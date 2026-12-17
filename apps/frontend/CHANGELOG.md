@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.95.0](https://github.com/hackclub/orchard/compare/frontend/v1.94.1...frontend/v1.95.0) (2026-12-17)
+
+
+### Features
+
+* **frontend:** clusters admin ([0e0ffe2](https://github.com/hackclub/orchard/commit/0e0ffe2f2fa35c635ca41decc615943abb62fb30))
+* **frontend:** runtime class and deployment domain per cluster ([6cfc16d](https://github.com/hackclub/orchard/commit/6cfc16dd16a3afaf6140f38ec4cb97bce510e9ef))
+
+
+### Bug Fixes
+
+* **frontend:** cluster settings render with empty list errors ([d763613](https://github.com/hackclub/orchard/commit/d763613d12e56ac81ca94dd5e2380a91f77d0271))
+* **frontend:** full width port settings ([96ce85f](https://github.com/hackclub/orchard/commit/96ce85f18e05a72ab232d2a768a27615eb21ea62))
+* **server:** one registry project per cluster ([b7298d2](https://github.com/hackclub/orchard/commit/b7298d2cb4aa040d27da7dc014b9fa1bd27b4b0c))
+
 ## [1.94.1](https://github.com/hackclub/orchard/compare/frontend/v1.94.0...frontend/v1.94.1) (2026-12-17)
 
 

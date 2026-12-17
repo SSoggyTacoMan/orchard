@@ -1,5 +1,35 @@
 # Changelog
 
+## [2.103.0](https://github.com/hackclub/orchard/compare/server/v2.102.2...server/v2.103.0) (2026-12-17)
+
+
+### Features
+
+* **server:** cluster registry and cluster columns ([7d7fa54](https://github.com/hackclub/orchard/commit/7d7fa549e6c431b49d6f81cff392581f81da07bd))
+* **server:** clusters admin and org placement ([793d437](https://github.com/hackclub/orchard/commit/793d437530d31dd56416a79b6c078f8e1e9eb246))
+* **server:** databases on member clusters ([7c5d81c](https://github.com/hackclub/orchard/commit/7c5d81c0db1d43e123d3df4d0fe95c88777fcf73))
+* **server:** engine mirrors every cluster ([b48b06f](https://github.com/hackclub/orchard/commit/b48b06f48f8b2765b50581272755a78cf15fe39d))
+* **server:** namespaces, network and apply per cluster ([96eacb3](https://github.com/hackclub/orchard/commit/96eacb341180d044ce9ba0763d8b83ffe99c4a2c))
+* **server:** nodes, doctor and kube door per cluster ([a6c175c](https://github.com/hackclub/orchard/commit/a6c175cc202ba8b71f62ea66aa4600827b31ec43))
+* **server:** prove k3s policy enforcement on members ([af9278c](https://github.com/hackclub/orchard/commit/af9278c73525f5f6151f7b2e74b1d03842397b7c))
+* **server:** route workloads, exec and jobs per cluster ([d8e09ae](https://github.com/hackclub/orchard/commit/d8e09ae9c12c065b5c7ec373b72accb645d8790c))
+* **server:** scope metrics and logs to the owning cluster ([f2575ee](https://github.com/hackclub/orchard/commit/f2575ee29360b2f7d0c73958c27d44e33583eaec))
+* **server:** scope node pools and allow lists per cluster ([462e8b3](https://github.com/hackclub/orchard/commit/462e8b32563ff3aa6522029869127ae48f6899b4))
+
+
+### Bug Fixes
+
+* **server:** adopt member cluster jobs ([342efdc](https://github.com/hackclub/orchard/commit/342efdc6a5958aa3d8e857922bdaa442344caca4))
+* **server:** block tenant egress to every cluster's apiserver ([63e9306](https://github.com/hackclub/orchard/commit/63e93061b996071da556df099407fbbe4e64e930))
+* **server:** build the e2e policy script's kube service properly ([c57fa97](https://github.com/hackclub/orchard/commit/c57fa97ff4edcf201f61bebf88be9343404473dc))
+* **server:** one registry project per cluster ([b7298d2](https://github.com/hackclub/orchard/commit/b7298d2cb4aa040d27da7dc014b9fa1bd27b4b0c))
+* **server:** public addresses come from the owning cluster ([f661100](https://github.com/hackclub/orchard/commit/f66110089b95c39f0da92577095bca89f97e455e))
+* **server:** queue changes for unreachable members instead of failing ([f1184e7](https://github.com/hackclub/orchard/commit/f1184e701fe62b6930d29f7f7dc57f735da9db33))
+* **server:** refuse deletes while a cluster is unreachable ([e14a7ba](https://github.com/hackclub/orchard/commit/e14a7ba4a6f53ece5f4c04a8d66baae16a0848fb))
+* **server:** scope database stats and attack logs per cluster ([c81cce0](https://github.com/hackclub/orchard/commit/c81cce079a12bc74c28b1e1e167b6e750a2aa472))
+* **server:** typecheck cluster placement and health ([cbfd74c](https://github.com/hackclub/orchard/commit/cbfd74c4987f8978dd313bd78de9f2ead72c3fa8))
+* **server:** wait for origin certs before routing to the edge port ([cb77ce6](https://github.com/hackclub/orchard/commit/cb77ce6947802fd7d1c9b0941160906bf83dc6ab))
+
 ## [2.102.2](https://github.com/hackclub/orchard/compare/server/v2.102.1...server/v2.102.2) (2026-12-17)
 
 
