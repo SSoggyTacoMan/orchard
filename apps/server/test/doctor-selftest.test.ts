@@ -309,6 +309,7 @@ function fakeCluster(options: FakeOptions = {}) {
         otherTenantListener: { ip: otherIp, port: LISTENER_PORT }
       });
     },
+    async removeDenyPolicy() {},
     async deleteNamespace(name) {
       deleted.push(name);
       if (!(options.stuckDelete ?? []).includes(name)) namespaces.delete(name);

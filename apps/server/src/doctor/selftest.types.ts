@@ -35,6 +35,7 @@ export interface SelfTestCluster {
   podState(namespace: string, name: string): Promise<PodState>;
   podLog(namespace: string, name: string): Promise<string>;
   discover(sameIp: string, otherIp: string): Promise<Topology>;
+  removeDenyPolicy(namespace: string): Promise<void>;
   deleteNamespace(name: string): Promise<void>;
   namespaceExists(name: string): Promise<boolean>;
   listSelfTestNamespaces(): Promise<{ name: string; createdAt: number }[]>;

@@ -3,7 +3,12 @@ import { resolveBuildPosture } from '../docker/build-posture';
 import { registryPolicyMode } from '../kubernetes/registry-image-policy';
 import { nodePortExposureEnabled } from '../quotas/instance-limits';
 import { check, type DoctorCheck, type Fact } from './doctor.types';
-import { isolationGaps, type IsolationFacts } from './isolation-prereqs';
+import {
+  embeddedPolicyNodes,
+  isolationGaps,
+  type EnforcementProof,
+  type IsolationFacts
+} from './isolation-prereqs';
 
 export interface DaemonSetFact {
   name: string;
@@ -80,6 +85,7 @@ export interface DoctorInputs {
   selftest: SelfTestFact | null;
   member?: boolean;
   isolation?: Fact<IsolationFacts> | null;
+  enforcement?: EnforcementProof | null;
 }
 
 export const DENY_POLICY_NAME = 'default-deny-all';
@@ -134,7 +140,7 @@ function cniByName(inputs: DoctorInputs, id: string, title: string): DoctorCheck
   const groups = inputs.apiGroups.ok ? inputs.apiGroups.value : [];
   const daemonSets = inputs.daemonSets.ok ? inputs.daemonSets.value : [];
   const nodes = inputs.nodes.ok ? inputs.nodes.value : [];
-  const k3sNodes = nodes.some((n) => /k3s|rke2/i.test(n.kubelet));
+  const k3sNodes = embeddedPolicyNodes(nodes);
   const found: string[] = [];
   const unready: string[] = [];
   for (const cni of ENFORCING_CNIS) {
@@ -235,12 +241,29 @@ function selfTestProof(
   return null;
 }
 
+function enforcementProof(
+  proof: EnforcementProof | null | undefined,
+  id: string,
+  title: string
+): DoctorCheck | null {
+  if (proof?.status === 'pass') return check(id, title, 'pass', proof.message);
+  if (proof?.status === 'fail') return check(id, title, 'fail', proof.message, CNI_FIX);
+  return null;
+}
+
 export function cniCheck(inputs: DoctorInputs): DoctorCheck {
   const id = 'cni-enforcement';
   const title = 'NetworkPolicy-capable CNI present';
   const byName = cniByName(inputs, id, title);
-  const proof = selfTestProof(inputs.selftest, id, title);
-  if (!proof) return byName;
+  const proof =
+    selfTestProof(inputs.selftest, id, title) ?? enforcementProof(inputs.enforcement, id, title);
+  if (!proof) {
+    const note = inputs.enforcement?.message;
+    if (note && byName.status === 'unknown') {
+      return { ...byName, evidence: `${byName.evidence} ${note}` };
+    }
+    return byName;
+  }
   if (proof.status === 'fail') return proof;
   if (byName.status === 'warn' && byName.fix !== FLANNEL_FIX) {
     return {

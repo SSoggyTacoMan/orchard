@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { K8sNamespaceService } from '../kubernetes/k8s-namespace.service';
 import { KubernetesService } from '../kubernetes/kubernetes.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 import {
   platformMetricsNamespace,
   r2ProxyNamespace,
@@ -13,6 +14,7 @@ import { hardenedSecurityContext } from '../kubernetes/trusted-images';
 import { readPodLog } from '../kubernetes/pod-log-text';
 import { ABUSE_QUOTA_NAME, DENY_POLICY_NAME, ORG_QUOTA_NAME } from './doctor.checks';
 import { SELFTEST_LABEL } from './cluster-reader';
+import { isolationOptionsFor } from './isolation-prereqs';
 import { errorMessage, isNotFound } from './doctor.types';
 import {
   probeScript,
@@ -107,18 +109,45 @@ function podDetail(pod: k8s.V1Pod): string {
   return pod.status?.reason ? String(pod.status.reason).slice(0, 300) : '';
 }
 
+export interface SelfTestMember {
+  clusterId: string;
+  registry: ClusterRegistryService;
+}
+
 export class KubeSelfTestCluster implements SelfTestCluster {
+  private readonly memberKc: k8s.KubeConfig | null;
+
   constructor(
     private readonly kubernetes: KubernetesService,
-    private readonly namespaces: K8sNamespaceService
-  ) {}
+    private readonly namespaces: K8sNamespaceService,
+    private readonly member: SelfTestMember | null = null
+  ) {
+    this.memberKc = member ? member.registry.require(member.clusterId) : null;
+  }
 
   private get core(): k8s.CoreV1Api {
+    if (this.memberKc) return this.memberKc.makeApiClient(k8s.CoreV1Api);
     return this.kubernetes.getCoreV1Api();
   }
 
+  private kubeconfig(): k8s.KubeConfig {
+    if (this.memberKc) return this.memberKc;
+    this.kubernetes.ensureKubeConfig();
+    return this.kubernetes.kc!;
+  }
+
+  private podEnv(): NodeJS.ProcessEnv | undefined {
+    if (!this.member) return undefined;
+    const { runtimeClass } = isolationOptionsFor(this.member.registry, this.member.clusterId);
+    return { ...process.env, TENANT_RUNTIME_CLASS: runtimeClass ?? '' };
+  }
+
   async createTenantNamespace(name: string, labels: Record<string, string>): Promise<void> {
-    const created = await this.namespaces.createNamespace(name, undefined, labels);
+    const created = this.member
+      ? await this.namespaces.createNamespace(name, undefined, labels, {
+          clusterId: this.member.clusterId
+        })
+      : await this.namespaces.createNamespace(name, undefined, labels);
     if (!created.created) throw new Error(`namespace ${name} already exists`);
     await this.namespaces.applyNamespaceQuota({
       namespace: name,
@@ -130,8 +159,7 @@ export class KubeSelfTestCluster implements SelfTestCluster {
   }
 
   async namespaceShape(name: string): Promise<NamespaceShape> {
-    this.kubernetes.ensureKubeConfig();
-    const kc = this.kubernetes.kc!;
+    const kc = this.kubeconfig();
     const [ns, policies, quotas] = await Promise.all([
       this.core.readNamespace(name),
       kc.makeApiClient(k8s.NetworkingV1Api).listNamespacedNetworkPolicy(name),
@@ -148,7 +176,8 @@ export class KubeSelfTestCluster implements SelfTestCluster {
   }
 
   async createPod(namespace: string, pod: SelfTestPodInput): Promise<void> {
-    await this.core.createNamespacedPod(namespace, selfTestPod(pod));
+    const env = this.podEnv();
+    await this.core.createNamespacedPod(namespace, env ? selfTestPod(pod, env) : selfTestPod(pod));
   }
 
   async podState(namespace: string, name: string): Promise<PodState> {
@@ -165,12 +194,23 @@ export class KubeSelfTestCluster implements SelfTestCluster {
     return body;
   }
 
+  async removeDenyPolicy(namespace: string): Promise<void> {
+    try {
+      await this.kubeconfig()
+        .makeApiClient(k8s.NetworkingV1Api)
+        .deleteNamespacedNetworkPolicy(DENY_POLICY_NAME, namespace);
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+    }
+  }
+
   async deleteNamespace(name: string): Promise<void> {
     try {
       await this.core.deleteNamespace(name);
     } catch (error) {
       if (!isNotFound(error)) throw error;
     }
+    this.member?.registry.forget(name);
   }
 
   async namespaceExists(name: string): Promise<boolean> {
@@ -205,7 +245,10 @@ export class KubeSelfTestCluster implements SelfTestCluster {
     const ingressNamespaces = tenantEgressNamespaces(tenantIngressNamespaces());
     const servingPorts = tenantIngressPorts();
     const [apiserver, nodes, platformServices, ingressPods] = await Promise.all([
-      this.kubernetes.apiserverEndpoints().catch(() => null),
+      (this.member
+        ? this.kubernetes.apiserverEndpoints(this.member.clusterId)
+        : this.kubernetes.apiserverEndpoints()
+      ).catch(() => null),
       this.nodes(),
       this.platformServices(ingressNamespaces),
       this.ingressPods(ingressNamespaces)
@@ -299,10 +342,21 @@ export class KubeSelfTestCluster implements SelfTestCluster {
 export class SelfTestClusterFactory {
   constructor(
     private readonly kubernetes: KubernetesService,
-    private readonly namespaces: K8sNamespaceService
+    private readonly namespaces: K8sNamespaceService,
+    private readonly registry: ClusterRegistryService
   ) {}
 
-  create(): SelfTestCluster {
-    return new KubeSelfTestCluster(this.kubernetes, this.namespaces);
+  create(clusterId?: string): SelfTestCluster {
+    if (!clusterId || clusterId === HOME_CLUSTER) {
+      return new KubeSelfTestCluster(this.kubernetes, this.namespaces);
+    }
+    return new KubeSelfTestCluster(this.kubernetes, this.namespaces, {
+      clusterId,
+      registry: this.registry
+    });
+  }
+
+  memberIds(): string[] {
+    return this.registry.usableIds().filter((id) => id !== HOME_CLUSTER);
   }
 }

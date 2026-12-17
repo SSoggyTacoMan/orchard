@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { KubeClusterReader } from '../doctor/cluster-reader';
-import { checkIsolationPrereqs } from '../doctor/isolation-prereqs';
+import { checkIsolationPrereqs, type EnforcementLookup } from '../doctor/isolation-prereqs';
 
 const IDENTITY_NAMESPACE = 'kube-system';
 
@@ -116,9 +116,13 @@ export class ClusterProbeService {
     return results.filter((r): r is string => r !== null);
   }
 
-  async isolationGaps(kc: k8s.KubeConfig, runtimeClass: string | null): Promise<string[]> {
+  async isolationGaps(
+    kc: k8s.KubeConfig,
+    runtimeClass: string | null,
+    enforcement?: EnforcementLookup
+  ): Promise<string[]> {
     const result = await withTimeout(
-      checkIsolationPrereqs(new KubeClusterReader(kc), { runtimeClass })
+      checkIsolationPrereqs(new KubeClusterReader(kc), { runtimeClass, enforcement })
     );
     return result.missing;
   }

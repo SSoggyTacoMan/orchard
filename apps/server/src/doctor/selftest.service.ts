@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { LeaseService } from '../coordination/lease.service';
+import { HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 import {
   check,
   errorMessage,
@@ -26,6 +27,21 @@ import {
 } from './selftest.plan';
 import { SELFTEST_LABEL } from './cluster-reader';
 import { SelfTestClusterFactory } from './selftest.cluster';
+import {
+  CROSS_TENANT_ID,
+  INSIDE_OTHER_ID,
+  SAME_NAMESPACE_ID,
+  WITHOUT_POLICY_ID,
+  enforcementCheck,
+  enforcementTargets,
+  enforcementVerdict,
+  listenerProblem,
+  needsPolicylessControl,
+  probeProblem,
+  withoutPolicyTarget,
+  type EnforcementEvidence,
+  type EnforcementVerdict
+} from './selftest.enforcement';
 import type { PodState, SelfTestCluster, SelfTestTimeouts, NamespaceShape } from './selftest.types';
 import { LISTENER_PORT } from './selftest.types';
 
@@ -34,6 +50,15 @@ const REAPER_INTERVAL_MS = 10 * 60 * 1000;
 const KEEP_RUNS = 10;
 
 export type SelfTestStatus = 'running' | 'done' | 'error';
+
+export type SelfTestScope = 'full' | 'enforcement';
+
+export interface SelfTestStartOptions {
+  clusterId?: string;
+  scope?: SelfTestScope;
+}
+
+const POLICYLESS_ATTEMPTS = 3;
 
 export interface SelfTestRun {
   id: string;
@@ -48,6 +73,9 @@ export interface SelfTestRun {
   notes: string[];
   error: string | null;
   leftovers: string[];
+  clusterId?: string;
+  scope?: SelfTestScope;
+  enforcement?: EnforcementVerdict;
 }
 
 export const DEFAULT_TIMEOUTS: SelfTestTimeouts = {
@@ -67,7 +95,7 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
 
   private readonly tasks = new Map<string, Promise<void>>();
 
-  private active: string | null = null;
+  private readonly active = new Map<string, string>();
 
   private timer: NodeJS.Timeout | null = null;
 
@@ -81,7 +109,7 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     if (!this.lease.canCoordinate) return;
     this.timer = setInterval(() => {
-      this.reapOrphans().catch(() => {});
+      this.reapEverywhere().catch(() => {});
     }, REAPER_INTERVAL_MS);
     this.timer.unref?.();
   }
@@ -91,15 +119,19 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
     this.timer = null;
   }
 
-  start(startedBy: string | null): SelfTestRun {
-    if (this.active) {
+  start(startedBy: string | null, opts: SelfTestStartOptions = {}): SelfTestRun {
+    const clusterId = opts.clusterId || HOME_CLUSTER;
+    const scope = opts.scope ?? 'full';
+    const active = this.active.get(clusterId);
+    if (active) {
       throw new ConflictException({
         error: 'A self-test is already running',
-        message: `Self-test ${this.active} has not finished.`,
-        id: this.active
+        message: `Self-test ${active} has not finished.`,
+        id: active
       });
     }
-    const cluster = this.factory.create();
+    const cluster =
+      clusterId === HOME_CLUSTER ? this.factory.create() : this.factory.create(clusterId);
     const run: SelfTestRun = {
       id: `st-${crypto.randomBytes(5).toString('hex')}`,
       status: 'running',
@@ -112,12 +144,14 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
       targets: [],
       notes: [],
       error: null,
-      leftovers: []
+      leftovers: [],
+      ...(clusterId === HOME_CLUSTER ? {} : { clusterId }),
+      ...(scope === 'full' ? {} : { scope })
     };
     this.runs.set(run.id, run);
-    this.active = run.id;
+    this.active.set(clusterId, run.id);
     this.trim();
-    const task = this.execute(run, cluster)
+    const task = this.execute(run, cluster, scope)
       .catch((error) => {
         run.status = 'error';
         run.error = errorMessage(error);
@@ -125,9 +159,18 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
       })
       .finally(() => {
         run.finishedAt = new Date().toISOString();
+        if (scope === 'enforcement' && !run.enforcement) {
+          run.enforcement = {
+            status: 'inconclusive',
+            reason: run.error
+              ? `the self-test failed: ${run.error}`
+              : 'the self-test ended without a verdict'
+          };
+          run.checks.push(enforcementCheck(run.enforcement));
+        }
         run.summary = summarize(run.checks);
         if (run.status === 'running') run.status = 'done';
-        this.active = null;
+        this.active.delete(clusterId);
       });
     this.tasks.set(run.id, task);
     return run;
@@ -145,26 +188,49 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
     let latest: SelfTestRun | null = null;
     for (const run of this.runs.values()) {
       if (run.status === 'running' || !run.finishedAt) continue;
+      if (run.clusterId || run.scope) continue;
       if (!latest || run.finishedAt >= (latest.finishedAt ?? '')) latest = run;
     }
     return latest;
   }
 
   private trim(): void {
-    const finished = [...this.runs.values()]
-      .filter((r) => r.status !== 'running')
-      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-    while (finished.length > KEEP_RUNS) {
-      const old = finished.shift();
-      if (old) {
-        this.runs.delete(old.id);
-        this.tasks.delete(old.id);
+    const groups = new Map<string, SelfTestRun[]>();
+    for (const run of this.runs.values()) {
+      if (run.status === 'running') continue;
+      const key = `${run.clusterId ?? HOME_CLUSTER}/${run.scope ?? 'full'}`;
+      groups.set(key, [...(groups.get(key) ?? []), run]);
+    }
+    for (const group of groups.values()) {
+      const finished = group.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+      while (finished.length > KEEP_RUNS) {
+        const old = finished.shift();
+        if (old) {
+          this.runs.delete(old.id);
+          this.tasks.delete(old.id);
+        }
       }
     }
   }
 
-  async reapOrphans(maxAgeMs = REAPER_MAX_AGE_MS): Promise<string[]> {
-    const cluster = this.factory.create();
+  private async reapEverywhere(): Promise<void> {
+    await this.reapOrphans().catch(() => {});
+    for (const clusterId of this.factory.memberIds()) {
+      if (this.active.has(clusterId)) continue;
+      try {
+        await this.reapOrphans(REAPER_MAX_AGE_MS, this.factory.create(clusterId));
+      } catch (error) {
+        this.logger.warn(
+          `could not reap self-test namespaces on cluster ${clusterId}: ${errorMessage(error)}`
+        );
+      }
+    }
+  }
+
+  async reapOrphans(
+    maxAgeMs = REAPER_MAX_AGE_MS,
+    cluster: SelfTestCluster = this.factory.create()
+  ): Promise<string[]> {
     const reaped: string[] = [];
     const now = Date.now();
     for (const ns of await cluster.listSelfTestNamespaces()) {
@@ -181,7 +247,11 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
     return reaped;
   }
 
-  private async execute(run: SelfTestRun, cluster: SelfTestCluster): Promise<void> {
+  private async execute(
+    run: SelfTestRun,
+    cluster: SelfTestCluster,
+    scope: SelfTestScope = 'full'
+  ): Promise<void> {
     const suffix = crypto.randomBytes(3).toString('hex');
     const nsA = `orchard-selftest-${suffix}-a`;
     const nsB = `orchard-selftest-${suffix}-b`;
@@ -189,7 +259,7 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
     const created: string[] = [];
     try {
       run.phase = 'reaping stale namespaces';
-      await this.reapOrphans().catch((error) =>
+      await this.reapOrphans(REAPER_MAX_AGE_MS, cluster).catch((error) =>
         run.notes.push(`could not reap stale namespaces: ${errorMessage(error)}`)
       );
 
@@ -210,6 +280,11 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
       ]);
       run.notes.push(...this.podNotes('listener (namespace A)', listenerA));
       run.notes.push(...this.podNotes('listener (namespace B)', listenerB));
+
+      if (scope === 'enforcement') {
+        await this.proveEnforcement(run, cluster, nsA, nsB, shape, listenerA, listenerB);
+        return;
+      }
 
       if (!listenerA.ip || !listenerB.ip) {
         run.checks.push(...checksFromResults(this.unreachableControls()));
@@ -277,6 +352,108 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async proveEnforcement(
+    run: SelfTestRun,
+    cluster: SelfTestCluster,
+    nsA: string,
+    nsB: string,
+    shape: NamespaceShape,
+    listenerA: PodState,
+    listenerB: PodState
+  ): Promise<void> {
+    const conclude = (evidence: Partial<EnforcementEvidence>) => {
+      run.enforcement = enforcementVerdict({
+        shape,
+        sameNamespace: 'missing',
+        insideOther: 'missing',
+        crossTenant: 'missing',
+        withoutPolicy: null,
+        ...evidence
+      });
+      run.checks.push(enforcementCheck(run.enforcement));
+      run.status = 'done';
+    };
+    const problem = listenerProblem(listenerA, listenerB);
+    if (problem || !listenerA.ip || !listenerB.ip) {
+      conclude({ problem: problem ?? 'a listener pod never got an address' });
+      return;
+    }
+
+    run.phase = 'probing';
+    const targets = enforcementTargets(listenerA.ip, listenerB.ip);
+    const insideB: ProbeTarget = {
+      id: INSIDE_OTHER_ID,
+      group: 'control',
+      kind: 'tcp',
+      label: 'listener in the second namespace answers from inside it',
+      host: listenerB.ip,
+      port: LISTENER_PORT,
+      expect: 'open'
+    };
+    await cluster.createPod(nsA, {
+      name: 'probe',
+      role: 'probe',
+      env: { PROBE_TARGETS: probeInput(targets) }
+    });
+    await cluster.createPod(nsB, {
+      name: 'probe',
+      role: 'probe',
+      env: { PROBE_TARGETS: probeInput([insideB]) }
+    });
+    const [probeA, probeB] = await Promise.all([
+      this.waitFor(cluster, nsA, 'probe', 'finished', this.timeouts.probeMs),
+      this.waitFor(cluster, nsB, 'probe', 'finished', this.timeouts.probeMs)
+    ]);
+    run.notes.push(...this.podNotes('probe (namespace A)', probeA));
+    run.notes.push(...this.podNotes('probe (namespace B)', probeB));
+    const logA = await this.readLog(cluster, nsA, probeA, run);
+    const logB = await this.readLog(cluster, nsB, probeB, run);
+    const parsedA = logA === null ? null : parseProbeLog(logA);
+    const parsedB = logB === null ? null : parseProbeLog(logB);
+    const extra = new Map<string, Outcome>();
+    const fromB = parsedB?.outcomes.get(INSIDE_OTHER_ID);
+    if (fromB) extra.set(INSIDE_OTHER_ID, fromB);
+    run.targets = resolveTargets([...targets, insideB], parsedA, extra);
+    const outcome = (id: string): Outcome =>
+      run.targets.find((t) => t.id === id)?.outcome ?? 'missing';
+    const evidence = {
+      shape,
+      sameNamespace: outcome(SAME_NAMESPACE_ID),
+      insideOther: outcome(INSIDE_OTHER_ID),
+      crossTenant: outcome(CROSS_TENANT_ID),
+      problem: probeProblem('probe', probeA, logA) ?? probeProblem('second probe', probeB, logB)
+    };
+    if (!needsPolicylessControl(evidence)) {
+      conclude(evidence);
+      return;
+    }
+
+    run.phase = 'probing without the policy';
+    await cluster.removeDenyPolicy(nsB);
+    const open = withoutPolicyTarget(listenerB.ip);
+    const deadline = Date.now() + this.timeouts.probeMs;
+    let withoutPolicy: Outcome = 'missing';
+    for (let attempt = 1; attempt <= POLICYLESS_ATTEMPTS && open.length > 0; attempt += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (attempt > 1) await sleep(this.timeouts.pollMs);
+      const name = `probe-open-${attempt}`;
+      await cluster.createPod(nsA, {
+        name,
+        role: 'probe',
+        env: { PROBE_TARGETS: probeInput(open) }
+      });
+      const state = await this.waitFor(cluster, nsA, name, 'finished', remaining);
+      run.notes.push(...this.podNotes(`probe without the policy (attempt ${attempt})`, state));
+      const log = await this.readLog(cluster, nsA, state, run, name);
+      withoutPolicy =
+        (log === null ? null : parseProbeLog(log))?.outcomes.get(WITHOUT_POLICY_ID) ?? 'missing';
+      if (withoutPolicy === 'open') break;
+    }
+    run.targets.push(...resolveTargets(open, null, new Map([[WITHOUT_POLICY_ID, withoutPolicy]])));
+    conclude({ ...evidence, withoutPolicy });
+  }
+
   private unreachableControls(): TargetResult[] {
     return [
       {
@@ -327,11 +504,12 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
     cluster: SelfTestCluster,
     namespace: string,
     state: PodState,
-    run: SelfTestRun
+    run: SelfTestRun,
+    name = 'probe'
   ): Promise<string | null> {
     if (state.phase !== 'Succeeded' && state.phase !== 'Failed') return null;
     try {
-      return await cluster.podLog(namespace, 'probe');
+      return await cluster.podLog(namespace, name);
     } catch (error) {
       run.notes.push(`could not read the probe log: ${errorMessage(error)}`);
       return null;

@@ -1,5 +1,10 @@
 import type { ClusterReader } from './cluster-reader';
-import { EXPECTED_POLICIES, type AdmissionFacts, type DaemonSetFact } from './doctor.checks';
+import {
+  EXPECTED_POLICIES,
+  type AdmissionFacts,
+  type DaemonSetFact,
+  type NodeFact
+} from './doctor.checks';
 
 export const ENFORCER_GROUPS: Record<string, string> = {
   'cilium.io': 'Cilium',
@@ -9,12 +14,57 @@ export const ENFORCER_GROUPS: Record<string, string> = {
 
 export const ENFORCER_DAEMONSET = 'kube-router';
 
+export const EMBEDDED_POLICY_KUBELET = /k3s|rke2/i;
+
+export function embeddedPolicyNodes(nodes: Pick<NodeFact, 'kubelet'>[]): boolean {
+  return nodes.some((n) => EMBEDDED_POLICY_KUBELET.test(n.kubelet));
+}
+
+export type EnforcementStatus = 'pass' | 'fail' | 'inconclusive' | 'pending';
+
+export interface EnforcementProof {
+  status: EnforcementStatus;
+  message: string;
+  runId?: string | null;
+  finishedAt?: string | null;
+}
+
+export type EnforcementLookup = () => Promise<EnforcementProof | null>;
+
 export interface IsolationFacts {
   admission: AdmissionFacts;
   apiGroups: string[];
   daemonSets: DaemonSetFact[];
   tenantSecretsRole: { name: string; exists: boolean };
   runtimeClass: { name: string; exists: boolean } | null;
+  embeddedPolicy?: boolean;
+  enforcement?: EnforcementProof | null;
+}
+
+export interface IsolationOptions {
+  tenantSecretsRole?: string;
+  runtimeClass?: string | null;
+  enforcement?: EnforcementLookup;
+}
+
+const ENFORCER_GAP =
+  "a NetworkPolicy enforcer (Cilium, or the chart's kube-router enforcer with networkPolicy.enforcer.enabled=true)";
+
+const EMBEDDED_ENFORCER_GAP =
+  'proof that NetworkPolicy is enforced. These are k3s or RKE2 nodes, whose embedded NetworkPolicy controller cannot be seen passively, so Orchard proves enforcement with an isolation self-test on this cluster';
+
+export function passiveEnforcer(facts: Pick<IsolationFacts, 'apiGroups' | 'daemonSets'>): boolean {
+  return (
+    facts.apiGroups.some((g) => g in ENFORCER_GROUPS) ||
+    facts.daemonSets.some((d) => d.name === ENFORCER_DAEMONSET && d.ready > 0)
+  );
+}
+
+function enforcerGap(facts: IsolationFacts): string {
+  if (!facts.embeddedPolicy) return ENFORCER_GAP;
+  const proof = facts.enforcement;
+  if (!proof) return `${EMBEDDED_ENFORCER_GAP}, which has not run yet.`;
+  return `${EMBEDDED_ENFORCER_GAP}. ${proof.message}`;
 }
 
 export interface IsolationPrereqs {
@@ -47,12 +97,8 @@ export function isolationGaps(facts: IsolationFacts): string[] {
   const unbound = EXPECTED_POLICIES.filter((p) => policies.has(p) && !bound.has(p));
   if (missingPolicies.length) gaps.push(`admission policies ${missingPolicies.join(', ')}`);
   if (unbound.length) gaps.push(`admission policy bindings for ${unbound.join(', ')}`);
-  const groupEnforcer = facts.apiGroups.some((g) => g in ENFORCER_GROUPS);
-  const routerEnforcer = facts.daemonSets.some((d) => d.name === ENFORCER_DAEMONSET && d.ready > 0);
-  if (!groupEnforcer && !routerEnforcer) {
-    gaps.push(
-      "a NetworkPolicy enforcer (Cilium, or the chart's kube-router enforcer with networkPolicy.enforcer.enabled=true)"
-    );
+  if (!passiveEnforcer(facts) && facts.enforcement?.status !== 'pass') {
+    gaps.push(enforcerGap(facts));
   }
   if (!facts.tenantSecretsRole.exists) {
     gaps.push(`the ${facts.tenantSecretsRole.name} ClusterRole`);
@@ -65,7 +111,7 @@ export function isolationGaps(facts: IsolationFacts): string[] {
 
 export async function readIsolationFacts(
   reader: ClusterReader,
-  opts: { tenantSecretsRole?: string; runtimeClass?: string | null } = {}
+  opts: IsolationOptions = {}
 ): Promise<IsolationFacts> {
   const roleName = opts.tenantSecretsRole ?? tenantSecretsRoleName();
   const runtimeName =
@@ -77,18 +123,22 @@ export async function readIsolationFacts(
     reader.clusterRoleExists(roleName),
     runtimeName ? reader.runtimeClassExists(runtimeName) : Promise.resolve(true)
   ]);
-  return {
+  const facts: IsolationFacts = {
     admission,
     apiGroups,
     daemonSets,
     tenantSecretsRole: { name: roleName, exists: roleExists },
     runtimeClass: runtimeName ? { name: runtimeName, exists: runtimeExists } : null
   };
+  if (passiveEnforcer(facts)) return facts;
+  facts.embeddedPolicy = embeddedPolicyNodes(await reader.nodes());
+  if (facts.embeddedPolicy && opts.enforcement) facts.enforcement = await opts.enforcement();
+  return facts;
 }
 
 export async function checkIsolationPrereqs(
   reader: ClusterReader,
-  opts: { tenantSecretsRole?: string; runtimeClass?: string | null } = {}
+  opts: IsolationOptions = {}
 ): Promise<IsolationPrereqs> {
   const missing = isolationGaps(await readIsolationFacts(reader, opts));
   return { ok: missing.length === 0, missing };

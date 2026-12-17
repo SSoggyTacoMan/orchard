@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import type { Request } from 'express';
 import { getClientIp } from '../auth/client-ip';
 import { signupMode } from '../auth/signup-mode';
@@ -23,6 +23,7 @@ import {
   type Fact
 } from './doctor.types';
 import { SelfTestService, type SelfTestRun } from './selftest.service';
+import { EnforcementProofService } from './enforcement-proof.service';
 
 export interface DoctorReport {
   clusterId: string;
@@ -71,7 +72,8 @@ export class DoctorService {
     private readonly kubernetes: KubernetesService,
     private readonly settings: InstanceSettingsService,
     private readonly selftest: SelfTestService,
-    private readonly registry: ClusterRegistryService
+    private readonly registry: ClusterRegistryService,
+    @Optional() private readonly proofs?: EnforcementProofService
   ) {}
 
   protected reader(clusterId: string = HOME_CLUSTER): ClusterReader | null {
@@ -176,6 +178,9 @@ export class DoctorService {
       CERT_CLUSTER_ISSUER: issuer,
       TENANT_RUNTIME_CLASS: tenantClass ?? undefined
     };
+    const proofs = this.proofs;
+    const subject = proofs?.subjectFor(clusterId) ?? null;
+    const enforcement = proofs && subject ? () => proofs.proof(subject, 'read') : undefined;
 
     const [
       apiGroups,
@@ -198,7 +203,7 @@ export class DoctorService {
       tenantClass ? cluster((r) => r.runtimeClassExists(tenantClass)) : Promise.resolve(null),
       cluster((r) => r.admission()),
       cluster((r) => r.clusterIssuer(issuer)),
-      cluster((r) => readIsolationFacts(r, { runtimeClass: tenantClass }))
+      cluster((r) => readIsolationFacts(r, { runtimeClass: tenantClass, enforcement }))
     ]);
 
     return {
@@ -220,7 +225,8 @@ export class DoctorService {
       logs: skipped,
       selftest: null,
       member: true,
-      isolation
+      isolation,
+      enforcement: isolation.ok ? (isolation.value.enforcement ?? null) : null
     };
   }
 

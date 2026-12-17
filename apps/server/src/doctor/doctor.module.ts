@@ -5,10 +5,12 @@ import { DoctorController } from './doctor.controller';
 import { DoctorService } from './doctor.service';
 import { SelfTestClusterFactory } from './selftest.cluster';
 import { SelfTestService } from './selftest.service';
+import { EnforcementProofService } from './enforcement-proof.service';
 
 @Module({
   imports: [AuthModule, KubernetesModule],
   controllers: [DoctorController],
-  providers: [DoctorService, SelfTestService, SelfTestClusterFactory]
+  providers: [DoctorService, SelfTestService, SelfTestClusterFactory, EnforcementProofService],
+  exports: [EnforcementProofService]
 })
 export class DoctorModule {}
