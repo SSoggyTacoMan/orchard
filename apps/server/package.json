@@ -1,6 +1,6 @@
 {
   "name": "server",
-  "version": "2.102.1",
+  "version": "2.102.2",
   "type": "commonjs",
   "private": true,
   "license": "AGPL-3.0-only",

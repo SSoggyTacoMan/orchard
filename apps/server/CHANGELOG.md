@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.102.2](https://github.com/hackclub/orchard/compare/server/v2.102.1...server/v2.102.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **server:** keep cert challenges off the edge port ([1e31165](https://github.com/hackclub/orchard/commit/1e311655a5eae15ea53a00a334866d139f63dd9c))
+
 ## [2.102.1](https://github.com/hackclub/orchard/compare/server/v2.102.0...server/v2.102.1) (2026-12-17)
 
 
