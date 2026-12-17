@@ -11,6 +11,7 @@ import {
   ToggleState
 } from '../instance-settings/instance-settings.service';
 import { RuleValueError, isMappableRole, ruleValue } from './group-rules';
+import { defaultClusterIdFrom } from '../clusters/cluster-placement';
 
 export const MAX_AUTO_CREATE_RULES = 100;
 
@@ -391,7 +392,12 @@ export class InstanceIdentityService {
       try {
         return await this.prisma.$transaction(async (tx) => {
           const organization = await tx.organization.create({
-            data: { name: rule.value.slice(0, 255), slug, ...caps }
+            data: {
+              name: rule.value.slice(0, 255),
+              slug,
+              clusterId: await defaultClusterIdFrom(tx),
+              ...caps
+            }
           });
           const claimed = await tx.idpAutoCreateRule.updateMany({
             where: { id: rule.id, organizationId: null },

@@ -90,9 +90,10 @@ export class AdminController {
   @Patch('organizations/:id')
   async updateOrganization(
     @Param('id') id: string,
-    @Body() body: { name?: string; description?: string }
+    @Body() body: { name?: string; description?: string; clusterId?: string },
+    @Req() req: any
   ) {
-    return this.adminService.updateOrganization(id, body);
+    return this.adminService.updateOrganization(id, body, req.auth?.userId ?? null);
   }
 
   @Delete('organizations/:id')

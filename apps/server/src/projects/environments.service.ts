@@ -1,4 +1,4 @@
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { assertOrgCanCreate } from '../quotas/org-limits';
 import {
   Injectable,
@@ -15,6 +15,12 @@ import { OrgEventsService } from '../events/org-events.service';
 import { assertDeleteConfirmation, formatSlug, truncateKeepingSuffix } from './projects.utils';
 import { RegistryCredentialsService } from './registry-credentials.service';
 import { NamespaceTeardownService } from './namespace-teardown.service';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import {
+  assertNamespaceCluster,
+  assertOrgStillOn,
+  placeNamespaceForOrg
+} from '../clusters/cluster-placement';
 
 const RESERVED_NAMESPACES = new Set<string>([
   'kube-system',
@@ -56,7 +62,8 @@ export class EnvironmentsService {
     private readonly audit: AuditService,
     private readonly orgEvents: OrgEventsService,
     private readonly registryCredentials: RegistryCredentialsService,
-    private readonly teardown: NamespaceTeardownService
+    private readonly teardown: NamespaceTeardownService,
+    private readonly registry: ClusterRegistryService
   ) {}
 
   async listEnvironments(projectId: string) {
@@ -103,19 +110,23 @@ export class EnvironmentsService {
     if (existing) return existing;
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      select: { id: true, namespace: true }
+      select: { id: true, namespace: true, organizationId: true }
     });
     if (!project) throw new NotFoundException('Project not found');
-    return this.prisma.environment.create({
+    const clusterId = await this.registry.clusterForOrg(project.organizationId);
+    const env = await this.prisma.environment.create({
       data: {
         projectId,
         name: 'Production',
         slug: 'production',
         namespace: project.namespace,
+        clusterId,
         isDefault: true,
         isProduction: true
       }
     });
+    this.registry.remember(env.namespace, env.clusterId);
+    return env;
   }
 
   private buildEnvNamespace(parts: string[], suffix = ''): string {
@@ -177,26 +188,59 @@ export class EnvironmentsService {
     });
     if (slugClash) throw new ConflictException(`An environment "${slug}" already exists`);
 
+    const clusterId = await placeNamespaceForOrg(this.registry, project.organizationId);
+    const elsewhere = await this.prisma.environment.findFirst({
+      where: { projectId, clusterId: { not: clusterId } },
+      select: { clusterId: true }
+    });
+    if (elsewhere) {
+      throw new ConflictException(
+        `This project runs on the ${this.registry.name(elsewhere.clusterId)} cluster, but its organization is on ${this.registry.name(clusterId)}. New environments can't be split across clusters.`
+      );
+    }
+
     const namespace = await this.deconflictNamespace([
       project.organization.slug,
       project.slug,
       slug
     ]);
 
-    const nsResult = await this.k8sNamespace.createNamespace(namespace, project.namespace);
+    const environmentId = randomUUID();
+    const nsResult = await this.k8sNamespace.createNamespace(
+      namespace,
+      project.namespace,
+      {},
+      { clusterId, organizationId: project.organizationId, environmentId }
+    );
     if (!nsResult.created) {
       throw new ConflictException('Kubernetes namespace already exists');
     }
 
     let env;
     try {
-      env = await this.prisma.environment.create({
-        data: { projectId, name, slug, namespace, isDefault: false, isProduction: false }
+      env = await this.prisma.$transaction(async (tx) => {
+        assertNamespaceCluster(nsResult.clusterId, clusterId);
+        await assertOrgStillOn(tx, project.organizationId, nsResult.clusterId);
+        return tx.environment.create({
+          data: {
+            id: environmentId,
+            projectId,
+            name,
+            slug,
+            namespace,
+            clusterId: nsResult.clusterId,
+            isDefault: false,
+            isProduction: false
+          }
+        });
       });
     } catch (err) {
+      this.registry.remember(namespace, nsResult.clusterId);
       await this.k8sNamespace.deleteNamespace(namespace).catch(() => {});
+      this.registry.forget(namespace);
       throw err;
     }
+    this.registry.remember(namespace, clusterId);
 
     await this.quotas
       .applyProjectQuota(projectId)

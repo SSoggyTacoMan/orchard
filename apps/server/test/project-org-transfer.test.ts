@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException
+} from '@nestjs/common';
 import { ProjectOrgTransferService } from '../src/projects/project-org-transfer.service';
 import { AuthorizationService } from '../src/auth/authorization.service';
 import { requestAuthStorage, type RequestAuthContext } from '../src/auth/request-context';
@@ -17,7 +22,7 @@ type State = {
   invitations: { id: string; projectId: string }[];
   channels: { id: string; organizationId: string; scopeType: string; scopeId: string | null }[];
   rules: { id: string; organizationId: string; scopeType: string; scopeId: string | null }[];
-  environments: { projectId: string; namespace: string }[];
+  environments: { projectId: string; namespace: string; clusterId: string }[];
   deployments: any[];
   databases: any[];
 };
@@ -29,6 +34,7 @@ function seed(): State {
     id,
     name: id.toUpperCase(),
     slug: id.toLowerCase(),
+    clusterId: 'home',
     cpuLimitMilli: null,
     memoryLimitBytes: null,
     backupR2Endpoint: null,
@@ -106,8 +112,8 @@ function seed(): State {
       { id: 'ru-org', organizationId: 'orgA', scopeType: 'organization', scopeId: null }
     ],
     environments: [
-      { projectId: 'p1', namespace: 'orga-shop' },
-      { projectId: 'p1', namespace: 'orga-shop-staging' }
+      { projectId: 'p1', namespace: 'orga-shop', clusterId: 'home' },
+      { projectId: 'p1', namespace: 'orga-shop-staging', clusterId: 'home' }
     ],
     deployments: [{ projectId: 'p1', cpuRequestMilli: 500, memoryRequestBytes: 0n, replicas: 2 }],
     databases: [{ projectId: 'p1', cpuRequestMilli: 250, memoryRequestBytes: 0n, replicas: 1 }]
@@ -300,6 +306,10 @@ function world(
       if (opts.syncFails) throw new Error('registry down');
     }
   };
+  const registry = {
+    clusterForOrg: async (orgId: string) => box.state.orgs[orgId].clusterId,
+    name: (id: string) => (id === 'home' ? 'Home' : id.toUpperCase())
+  };
   const service = new ProjectOrgTransferService(
     prisma,
     authz,
@@ -309,7 +319,8 @@ function world(
     databases as any,
     membershipCache as any,
     audit as any,
-    registryCredentials as any
+    registryCredentials as any,
+    registry as any
   );
   return {
     service,
@@ -649,3 +660,28 @@ test('a registry credential sync failure after the commit still drops caches, re
 test.todo(
   'a failed backup re-point or pull secret rewrite is retried, so source org credentials do not stay in a namespace the destination now owns'
 );
+
+test('a project cannot move to an org on another cluster', async () => {
+  const w = world();
+  w.state.orgs.orgB.clusterId = 'fra';
+  await assert.rejects(
+    () => w.service.preview('p1', 'orgB', undefined, 'ada'),
+    (err: any) =>
+      err instanceof ConflictException && /Home cluster and ORGB is on FRA/.test(err.message)
+  );
+  await assert.rejects(
+    () => w.service.transfer('p1', 'orgB', 'shop-moved', 'ada'),
+    ConflictException
+  );
+  assert.equal(w.state.projects.p1.organizationId, 'orgA');
+  assert.equal(w.calls.tagged.length, 0);
+});
+
+test('a project moves when both orgs are on the same member cluster', async () => {
+  const w = world();
+  w.state.orgs.orgA.clusterId = 'fra';
+  w.state.orgs.orgB.clusterId = 'fra';
+  for (const env of w.state.environments) env.clusterId = 'fra';
+  const result = await w.service.transfer('p1', 'orgB', 'shop-moved', 'ada');
+  assert.equal(result.organizationId, 'orgB');
+});

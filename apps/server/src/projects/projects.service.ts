@@ -1,6 +1,6 @@
 import { maxVolumeBytes, maxVolumeSize } from '../kubernetes/pvc-limits';
 import { assertOrgCanCreate } from '../quotas/org-limits';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import {
   Injectable,
   NotFoundException,
@@ -51,6 +51,13 @@ import { deriveDbTuning } from '../kubernetes/db-tuning';
 import { requestAuthStorage } from '../auth/request-context';
 import type { UploadOwner } from '../organizations/upload-references';
 import { accountEmail } from '../users/account-scope';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import { OrgEventsService } from '../events/org-events.service';
+import {
+  assertNamespaceCluster,
+  assertOrgStillOn,
+  placeNamespaceForOrg
+} from '../clusters/cluster-placement';
 
 const MAX_NAMESPACE_ATTEMPTS = 20;
 
@@ -83,7 +90,9 @@ export class ProjectsService {
     private readonly deployments: DeploymentsService,
     private readonly environments: EnvironmentsService,
     private readonly teardown: NamespaceTeardownService,
-    private readonly crypto: SecretCryptoService
+    private readonly crypto: SecretCryptoService,
+    private readonly registry: ClusterRegistryService,
+    private readonly orgEvents: OrgEventsService
   ) {}
 
   private scrubCreatorForViewer<C extends { email?: string | null }>(creator: C | null): C | null {
@@ -297,6 +306,7 @@ export class ProjectsService {
       suffixCounter += 1;
       slug = `${baseSlug}-${suffixCounter}`;
     }
+    const clusterId = await placeNamespaceForOrg(this.registry, organizationId);
     const namespace = await this.freshNamespace([organization.slug, slug]);
 
     const adminRole = await this.prisma.role.findFirst({ where: { name: 'admin' } });
@@ -307,57 +317,81 @@ export class ProjectsService {
       );
     }
 
-    const namespaceResult = await this.k8sNamespace.createNamespace(namespace, namespace);
+    const environmentId = randomUUID();
+    const namespaceResult = await this.k8sNamespace.createNamespace(
+      namespace,
+      namespace,
+      {},
+      { clusterId, organizationId, environmentId }
+    );
 
     if (!namespaceResult.created) {
       throw new BadRequestException('Kubernetes namespace already exists');
     }
 
-    const project = await this.prisma.project.create({
-      data: {
-        organizationId,
-        name,
-        slug,
-        description: data.description?.trim() || null,
-        repositoryUrl: ProjectsService.normalizeRepositoryUrl(data.repositoryUrl),
-        icon: data.icon?.trim() || null,
-        backgroundImage: data.backgroundImage?.trim() || null,
-        namespace,
-        createdBy: user.id,
-        ownerId: user.id,
-        members: {
-          create: {
-            userId: user.id,
-            roleId: adminRole.id,
-            addedBy: user.id
+    let project;
+    try {
+      project = await this.prisma.$transaction(async (tx) => {
+        assertNamespaceCluster(namespaceResult.clusterId, clusterId);
+        await assertOrgStillOn(tx, organizationId, namespaceResult.clusterId);
+        return tx.project.create({
+          data: {
+            organizationId,
+            name,
+            slug,
+            description: data.description?.trim() || null,
+            repositoryUrl: ProjectsService.normalizeRepositoryUrl(data.repositoryUrl),
+            icon: data.icon?.trim() || null,
+            backgroundImage: data.backgroundImage?.trim() || null,
+            namespace,
+            createdBy: user.id,
+            ownerId: user.id,
+            members: {
+              create: {
+                userId: user.id,
+                roleId: adminRole.id,
+                addedBy: user.id
+              }
+            },
+            environments: {
+              create: {
+                id: environmentId,
+                name: 'Production',
+                slug: 'production',
+                namespace,
+                clusterId: namespaceResult.clusterId,
+                isDefault: true,
+                isProduction: true
+              }
+            }
+          },
+          include: {
+            organization: true,
+            creator: {
+              select: {
+                id: true,
+                email: true,
+                username: true,
+                firstName: true,
+                lastName: true
+              }
+            },
+            _count: {
+              select: {
+                deployments: true
+              }
+            }
           }
-        }
-      },
-      include: {
-        organization: true,
-        creator: {
-          select: {
-            id: true,
-            email: true,
-            username: true,
-            firstName: true,
-            lastName: true
-          }
-        },
-        _count: {
-          select: {
-            deployments: true
-          }
-        }
-      }
-    });
-
-    // Create the default production environment. It reuses the namespace we
-    // just provisioned (no second k8s namespace) so the project's resources
-    // land in it directly.
-    await this.environments.ensureDefaultEnvironment(project.id).catch((err) => {
-      console.error('[Projects] default environment creation failed:', err);
-    });
+        });
+      });
+    } catch (err) {
+      this.registry.remember(namespace, namespaceResult.clusterId);
+      await this.k8sNamespace.deleteNamespace(namespace).catch(() => {});
+      this.registry.forget(namespace);
+      throw err;
+    }
+    this.registry.remember(namespace, clusterId);
+    this.orgEvents.emit({ organizationId, type: 'project.changed', id: project.id });
 
     // Push the effective ResourceQuota/LimitRange to the new namespace.
     await this.quotasService.applyProjectQuota(project.id).catch((err) => {

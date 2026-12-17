@@ -205,6 +205,7 @@ function adminService(settings: InstanceSettingsService) {
   const svc = Object.create(AdminService.prototype) as any;
   svc.prisma = {
     user: { findFirst: async () => null },
+    cluster: { findFirst: async () => ({ id: 'home' }) },
     organization: {
       create: async (args: any) => {
         created.push(args.data);

@@ -26,6 +26,10 @@ function makeWorld() {
     scimGroupMember: [],
     scimGroup: [],
     instanceSetting: [],
+    cluster: [
+      { id: 'home', isDefault: false },
+      { id: 'fra', isDefault: true }
+    ],
     identityProvider: [
       {
         id: INSTANCE_IDP,
@@ -73,6 +77,7 @@ function makeWorld() {
     scimGroupMember: col('scimGroupMember'),
     scimGroup: col('scimGroup'),
     identityProvider: col('identityProvider'),
+    cluster: col('cluster'),
     instanceSetting: {
       findUnique: async ({ where }: any) =>
         tables.instanceSetting.find((r) => r.key === where.key) ?? null,
@@ -207,6 +212,7 @@ test('with the switch on, a matching group creates the organization once', async
   const org = w.tables.organization[0];
   assert.equal(org.name, 'Acme Eng');
   assert.equal(org.slug, 'acme-eng');
+  assert.equal(org.clusterId, 'fra', 'a new org lands on the default cluster');
   assert.equal(w.tables.idpAutoCreateRule[0].organizationId, org.id);
   assert.equal(w.tables.idpGroupRule.length, 1);
   assert.equal(w.tables.idpGroupRule[0].organizationId, org.id);

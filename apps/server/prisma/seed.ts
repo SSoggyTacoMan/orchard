@@ -60,7 +60,10 @@ async function main() {
       name: 'Orchard Demo',
       slug: 'orchard-demo',
       description: 'Orchard Demo organization',
-      createdBy: user.id
+      createdBy: user.id,
+      clusterId:
+        (await prisma.cluster.findFirst({ where: { isDefault: true }, select: { id: true } }))
+          ?.id ?? 'home'
     }
   });
 
@@ -136,6 +139,7 @@ async function main() {
       name: 'Production',
       slug: 'production',
       namespace: project.namespace,
+      clusterId: organization.clusterId,
       isDefault: true,
       isProduction: true
     }

@@ -14,7 +14,7 @@ uses, and `orchardctl graft add` refuses a graft that needs a door this Orchard
 does not have. Inject a door with `@Inject(Doors.<name>)` from
 `@orchardlabs/graft-sdk/server`.
 
-20 doors are available.
+21 doors are available.
 
 | Door | Version | Capability | Status | Members |
 | --- | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ does not have. Inject a door with `@Inject(Doors.<name>)` from
 | `Doors.github` | 1 | `github` | stable | `github`, `installationToken()`, `onIssueComment()`, `repoToken()`, `userToken()` |
 | `Doors.http` | 1 | `http.upgrade` | stable | `hostRouter()`, `onListen()`, `upgrade()` |
 | `Doors.kube` | 1 | `kube.read` | stable | `kc`, `kubernetes`, `databaseTlsHostname()`, `isLeader()`, `onLeaderAcquired()`, `registerEngineShard()`, `registerMirrorShard()` |
+| `Doors.kube` | 2 | `kube.read` | stable | `homeClusterId`, `kc`, `clusterIds()`, `clusterKc()`, `clusterOf()`, `connectedClusterIds()`, `databaseTlsHostname()`, `isLeader()`, `kcFor()`, `onLeaderAcquired()`, `registerEngineShard()`, `registerMirrorShard()` |
 | `Doors.metrics` | 1 | `metrics` | stable | `configured`, `vm`, `escapeLabel()`, `queryInstant()` |
 | `Doors.notifications` | 1 | `notifications` | stable | `notifyAccount()`, `registerEvent()` |
 | `Doors.projects` | 1 | `projects.read` | deprecated, removed in 3.0.0 | `attachConsole()`, `createAutoIngressForDeployment()`, `createDeployment()`, `createDeploymentFromGitHub()`, `createEnvironment()`, `deleteDeployment()`, `deleteEnvironment()`, `deleteEnvironmentFromCluster()`, `deletePodFile()`, `execInPod()`, `getDeployment()`, `getDeploymentPods()`, `getPodLogs()`, `listOwnDeployments()`, `listPodFiles()`, `onEnvironmentEnvChanged()`, `readPodFile()`, `rebuildDeployment()`, `restartDeployment()`, `scaleDeployment()`, `setDeploymentBranch()`, `startDeployment()`, `stopDeployment()`, `updateDeploymentEnvVars()`, `updateDeploymentImage()`, `updateDeploymentVolumes()`, `updateStartCommand()`, `writePodFile()` |

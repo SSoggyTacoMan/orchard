@@ -36,6 +36,15 @@
     "bodyIds": [],
     "unseeded": []
   },
+  "DELETE /admin/clusters/:id": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.remove",
+    "params": ["id:unknown"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
   "DELETE /admin/instance-config/:id": {
     "class": "superadmin",
     "auth": "superadmin",
@@ -843,6 +852,24 @@
     "auth": "superadmin",
     "handler": "BuildCacheController.usage",
     "params": [],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "GET /admin/clusters": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.list",
+    "params": [],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "GET /admin/clusters/:id": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.get",
+    "params": ["id:unknown"],
     "queryIds": [],
     "bodyIds": [],
     "unseeded": []
@@ -3892,6 +3919,15 @@
     "bodyIds": [],
     "unseeded": []
   },
+  "PATCH /admin/clusters/:id": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.update",
+    "params": ["id:unknown"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
   "PATCH /admin/instance-settings/custom-domain-verification": {
     "class": "superadmin",
     "auth": "superadmin",
@@ -4024,7 +4060,7 @@
     "handler": "AdminController.updateOrganization",
     "params": ["id:org"],
     "queryIds": [],
-    "bodyIds": [],
+    "bodyIds": ["clusterId"],
     "unseeded": []
   },
   "PATCH /admin/organizations/:id/quota": {
@@ -4582,6 +4618,51 @@
     "auth": "superadmin",
     "handler": "BuildCacheController.prune",
     "params": [],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "POST /admin/clusters": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.create",
+    "params": [],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "POST /admin/clusters/:id/default": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.makeDefault",
+    "params": ["id:unknown"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "POST /admin/clusters/:id/disable": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.disable",
+    "params": ["id:unknown"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "POST /admin/clusters/:id/enable": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.enable",
+    "params": ["id:unknown"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "POST /admin/clusters/:id/test": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "ClustersController.test",
+    "params": ["id:unknown"],
     "queryIds": [],
     "bodyIds": [],
     "unseeded": []

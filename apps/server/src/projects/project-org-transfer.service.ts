@@ -4,6 +4,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   Inject,
   forwardRef,
   Logger
@@ -17,6 +18,7 @@ import { DatabasesService } from './databases.service';
 import { MembershipCacheService } from '../auth/membership-cache.service';
 import { AuditService } from '../audit/audit.service';
 import { formatSlug } from './projects.utils';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
 
 type UserData = {
   email?: string;
@@ -60,7 +62,8 @@ export class ProjectOrgTransferService {
     private readonly databases: DatabasesService,
     private readonly membershipCache: MembershipCacheService,
     private readonly audit: AuditService,
-    private readonly registryCredentials: RegistryCredentialsService
+    private readonly registryCredentials: RegistryCredentialsService,
+    private readonly registry: ClusterRegistryService
   ) {}
 
   /** Authorize the move and load the project + destination org. */
@@ -102,8 +105,22 @@ export class ProjectOrgTransferService {
       omit: { backupR2AccessKey: false, backupR2SecretKey: false }
     })) as OrgWithR2 | null;
     if (!destOrg) throw new NotFoundException('Destination organization not found');
+    await this.assertSameCluster(project.id, destOrg);
 
     return { user, project, destOrg };
+  }
+
+  private async assertSameCluster(projectId: string, destOrg: { id: string; name: string }) {
+    const target = await this.registry.clusterForOrg(destOrg.id);
+    const envs = await this.prisma.environment.findMany({
+      where: { projectId },
+      select: { clusterId: true }
+    });
+    const elsewhere = envs.find((e) => e.clusterId !== target);
+    if (!elsewhere) return;
+    throw new ConflictException(
+      `This project runs on the ${this.registry.name(elsewhere.clusterId)} cluster and ${destOrg.name} is on ${this.registry.name(target)}. Moving projects between clusters isn't supported yet.`
+    );
   }
 
   /** Everything the move will do, computed once and shared by preview + commit. */
