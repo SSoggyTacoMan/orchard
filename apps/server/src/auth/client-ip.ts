@@ -6,7 +6,7 @@ type Headers = IncomingMessage['headers'];
 type Addr = ipaddr.IPv4 | ipaddr.IPv6;
 type Cidr = [Addr, number];
 
-const CLOUDFLARE_RANGES = [
+export const CLOUDFLARE_RANGES: readonly string[] = [
   '173.245.48.0/20',
   '103.21.244.0/22',
   '103.22.200.0/22',
@@ -52,7 +52,7 @@ function bareToCidr(value: string): string {
   return trimmed.includes('/') ? trimmed : `${trimmed}/${trimmed.includes(':') ? 128 : 32}`;
 }
 
-function parseCidrs(values: string[]): Cidr[] {
+function parseCidrs(values: readonly string[]): Cidr[] {
   const out: Cidr[] = [];
   for (const value of values) {
     try {
@@ -148,6 +148,11 @@ function inRanges(addr: Addr, ranges: Cidr[]): boolean {
     } else if ((addr as ipaddr.IPv6).match(net as ipaddr.IPv6, bits)) return true;
   }
   return false;
+}
+
+export function isCloudflareAddress(value: string): boolean {
+  const addr = parse(value);
+  return addr !== null && inRanges(addr, cloudflare);
 }
 
 function trustCloudflare(): boolean {

@@ -150,6 +150,60 @@ export const TUNNEL = section(
   ['apiToken', 'accountId', 'tunnelId']
 );
 
+export const EDGE_GATE_ADAPTERS = ['haproxy', 'traefik', 'none'] as const;
+
+const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}\.?$/i;
+
+export const EDGE = section(
+  'edge',
+  'edge',
+  [
+    { name: 'enabled', env: 'EDGE_ENABLED', bool: true, fallback: false },
+    { name: 'edgeTarget', env: 'EDGE_TARGET' },
+    { name: 'directTarget', env: 'EDGE_DIRECT_TARGET' },
+    { name: 'killSwitch', env: 'EDGE_KILL_SWITCH', bool: true, fallback: false },
+    { name: 'gateAdapter', env: 'EDGE_GATE_ADAPTER' },
+    { name: 'edgePort', env: 'EDGE_ORIGIN_PORT' },
+    { name: 'gateConfigMap', env: 'EDGE_GATE_CONFIGMAP' },
+    { name: 'certSecret', env: 'EDGE_ORIGIN_PULL_SECRET' },
+    { name: 'vercelToken', env: 'EDGE_VERCEL_TOKEN', secret: true },
+    { name: 'vercelTeamId', env: 'EDGE_VERCEL_TEAM_ID' }
+  ],
+  [],
+  (values) => {
+    const port = (values.edgePort || '').trim();
+    if (port && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)) {
+      throw new Error('edgePort must be a port number');
+    }
+    const team = (values.vercelTeamId || '').trim();
+    if (team && !/^team_[A-Za-z0-9]+$/.test(team)) {
+      throw new Error('vercelTeamId must look like team_abc123');
+    }
+    for (const name of ['gateConfigMap', 'certSecret']) {
+      const value = (values[name] || '').trim();
+      if (value && !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?\/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$/.test(value)) {
+        throw new Error(`${name} must look like namespace/name`);
+      }
+    }
+    for (const name of ['enabled', 'killSwitch']) {
+      const value = values[name];
+      if (value && !['true', 'false'].includes(value.toLowerCase())) {
+        throw new Error(`${name} must be true or false`);
+      }
+    }
+    for (const name of ['edgeTarget', 'directTarget']) {
+      const value = (values[name] || '').trim();
+      if (value && !HOSTNAME.test(value)) {
+        throw new Error(`${name} must be a hostname such as fallback.example.com`);
+      }
+    }
+    const gate = (values.gateAdapter || '').trim().toLowerCase();
+    if (gate && !(EDGE_GATE_ADAPTERS as readonly string[]).includes(gate)) {
+      throw new Error(`gateAdapter must be one of ${EDGE_GATE_ADAPTERS.join(', ')}`);
+    }
+  }
+);
+
 export const TURNSTILE = section(
   'turnstile',
   'turnstile',
@@ -224,6 +278,7 @@ export const SECTIONS: ConfigSection[] = [
   WILDCARD,
   NETWORK,
   TUNNEL,
+  EDGE,
   TURNSTILE,
   GIT_GITLAB,
   GIT_BITBUCKET,

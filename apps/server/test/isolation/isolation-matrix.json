@@ -1730,6 +1730,15 @@
     "bodyIds": [],
     "unseeded": []
   },
+  "GET /deployments/:id/edge": {
+    "class": "resource-scoped",
+    "auth": "authenticated",
+    "handler": "EdgeController.get",
+    "params": ["id:deployment"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
   "GET /deployments/:id/github-deployments": {
     "class": "resource-scoped",
     "auth": "authenticated",
@@ -1907,6 +1916,15 @@
     "handler": "DeploymentsController.listRecentBuilds",
     "params": [],
     "queryIds": ["orgId"],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "GET /edge/status": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "EdgeAdminController.status",
+    "params": [],
+    "queryIds": [],
     "bodyIds": [],
     "unseeded": []
   },
@@ -5181,6 +5199,15 @@
     "bodyIds": [],
     "unseeded": []
   },
+  "POST /deployments/:id/edge/check": {
+    "class": "resource-scoped",
+    "auth": "authenticated",
+    "handler": "EdgeController.check",
+    "params": ["id:deployment"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
   "POST /deployments/:id/icon": {
     "class": "resource-scoped",
     "auth": "authenticated",
@@ -6637,6 +6664,24 @@
     "bodyIds": [],
     "unseeded": []
   },
+  "PUT /deployments/:id/edge/domains/:ingressId": {
+    "class": "resource-scoped",
+    "auth": "authenticated",
+    "handler": "EdgeController.domain",
+    "params": ["id:deployment", "ingressId:ingress"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "PUT /deployments/:id/edge/presets": {
+    "class": "resource-scoped",
+    "auth": "authenticated",
+    "handler": "EdgeController.presets",
+    "params": ["id:deployment"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
   "PUT /deployments/:id/env": {
     "class": "resource-scoped",
     "auth": "authenticated",
@@ -6669,6 +6714,15 @@
     "auth": "authenticated",
     "handler": "DeploymentsController.updateDeploymentVolumes",
     "params": ["id:deployment"],
+    "queryIds": [],
+    "bodyIds": [],
+    "unseeded": []
+  },
+  "PUT /edge/kill-switch": {
+    "class": "superadmin",
+    "auth": "superadmin",
+    "handler": "EdgeAdminController.killSwitch",
+    "params": [],
     "queryIds": [],
     "bodyIds": [],
     "unseeded": []

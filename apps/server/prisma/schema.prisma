@@ -925,6 +925,7 @@ model Deployment {
   resourceBindings  ResourceBinding[]
   clusterEvents     ClusterEvent[]
   gitConnection     GitConnection?           @relation(fields: [gitConnectionId], references: [id], onDelete: SetNull)
+  edgeSettings      EdgeSettings?
 
   @@unique([environmentId, name])
   @@index([projectId], map: "idx_deployments_project")
@@ -1496,6 +1497,7 @@ model Ingress {
   deployment       Deployment?       @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
   service          Service?          @relation(fields: [serviceId], references: [id], onDelete: SetNull)
   templateInstance TemplateInstance? @relation(fields: [templateInstanceId], references: [id], onDelete: SetNull)
+  edgeHostname     EdgeHostname?
 
   @@unique([namespace, name, path])
   @@index([projectId], map: "idx_ingresses_project")
@@ -1509,6 +1511,147 @@ model Ingress {
   // path-merged ingresses within a project).
   @@index([host], map: "idx_ingresses_host")
   @@map("ingresses")
+}
+
+enum EdgeKind {
+  zone
+  saas
+  unsupported
+}
+
+enum EdgePath {
+  cloudflare
+  direct
+  vercel
+  elsewhere
+  unresolved
+  unknown
+}
+
+enum EdgeProvider {
+  direct
+  cloudflare
+  vercel
+}
+
+enum EdgeOrigin {
+  orchard
+  vercel
+  other
+  unknown
+}
+
+enum EdgeLockMode {
+  off
+  observe
+  enforce
+}
+
+enum EdgeRateLimit {
+  off
+  standard
+  strict
+}
+
+model EdgeHostname {
+  id           String       @id @default(uuid()) @db.Uuid
+  ingressId    String       @unique @map("ingress_id") @db.Uuid
+  host         String       @db.VarChar(255)
+  kind         EdgeKind     @default(unsupported)
+  detectedPath EdgePath?    @map("detected_path")
+  checkedAt    DateTime?    @map("checked_at") @db.Timestamp(6)
+  lockMode     EdgeLockMode @default(off) @map("lock_mode")
+  rulesPaused  Boolean      @default(false) @map("rules_paused")
+  status       String       @default("pending") @db.VarChar(32)
+  lastError    String?      @map("last_error") @db.Text
+
+  provider         EdgeProvider  @default(direct)
+  detectedOrigin   EdgeOrigin?   @map("detected_origin")
+  seenCloudflare   Boolean       @default(false) @map("seen_cloudflare")
+  seenVercel       Boolean       @default(false) @map("seen_vercel")
+  cnameChain       String[]      @default([]) @map("cname_chain")
+  riskAcceptedAt   DateTime?     @map("risk_accepted_at") @db.Timestamp(6)
+  riskAcceptedBy   String?       @map("risk_accepted_by") @db.Uuid
+  riskOrigin       EdgeOrigin?   @map("risk_origin")
+  vercelDomainOk   Boolean?      @map("vercel_domain_ok")
+  vercelRecords    Json?         @map("vercel_records")
+  customHostnameId String?       @map("custom_hostname_id") @db.VarChar(64)
+  customHostnameOk Boolean?      @map("custom_hostname_ok")
+  appliedProvider  EdgeProvider? @map("applied_provider")
+  appliedAt        DateTime?     @map("applied_at") @db.Timestamp(6)
+  applyError       String?       @map("apply_error") @db.Text
+  probeAt          DateTime?     @map("probe_at") @db.Timestamp(6)
+  probeOk          Boolean?      @map("probe_ok")
+  probeVia         String?       @map("probe_via") @db.VarChar(32)
+  probeMs          Int?          @map("probe_ms")
+  probeError       String?       @map("probe_error") @db.Text
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  ingress Ingress @relation(fields: [ingressId], references: [id], onDelete: Cascade)
+
+  @@index([host], map: "idx_edge_hostnames_host")
+  @@index([provider], map: "idx_edge_hostnames_provider")
+  @@map("edge_hostnames")
+}
+
+model EdgeVercelProject {
+  id            String    @id @default(uuid()) @db.Uuid
+  deploymentId  String    @unique @map("deployment_id") @db.Uuid
+  teamId        String?   @map("team_id") @db.VarChar(64)
+  projectId     String?   @map("project_id") @db.VarChar(64)
+  originHost    String?   @map("origin_host") @db.VarChar(255)
+  tokenSealed   String?   @map("token_sealed") @db.Text
+  tokenHash     String?   @map("token_hash") @db.VarChar(64)
+  deployedHash  String?   @map("deployed_hash") @db.VarChar(64)
+  deployedAt    DateTime? @map("deployed_at") @db.Timestamp(6)
+  firewallHash  String?   @map("firewall_hash") @db.VarChar(64)
+  status        String    @default("pending") @db.VarChar(32)
+  error         String?   @db.Text
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  @@map("edge_vercel_projects")
+}
+
+model EdgeState {
+  id              String    @id @default("edge") @db.VarChar(16)
+  listId          String?   @map("list_id") @db.VarChar(64)
+  originRuleId    String?   @map("origin_rule_id") @db.VarChar(64)
+  cfCertId        String?   @map("cf_cert_id") @db.VarChar(64)
+  cfCertSerial    String?   @map("cf_cert_serial") @db.VarChar(128)
+  cfCertExpiresAt DateTime? @map("cf_cert_expires_at") @db.Timestamp(6)
+  cfCertPrevId    String?   @map("cf_cert_prev_id") @db.VarChar(64)
+  gateData        Json?     @map("gate_data")
+  gateHash        String?   @map("gate_hash") @db.VarChar(64)
+  gateAppliedAt   DateTime? @map("gate_applied_at") @db.Timestamp(6)
+  gateReloads     DateTime[] @default([]) @map("gate_reloads") @db.Timestamp(6)
+  syncedAt        DateTime? @map("synced_at") @db.Timestamp(6)
+  syncError       String?   @map("sync_error") @db.Text
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  @@map("edge_state")
+}
+
+model EdgeSettings {
+  id             String        @id @default(uuid()) @db.Uuid
+  deploymentId   String        @unique @map("deployment_id") @db.Uuid
+  attackMode     Boolean       @default(false) @map("attack_mode")
+  botChallenge   Boolean       @default(false) @map("bot_challenge")
+  managedWaf     Boolean       @default(false) @map("managed_waf")
+  blockCountries String[]      @default([]) @map("block_countries")
+  rateLimit      EdgeRateLimit @default(off) @map("rate_limit")
+  ipAllow        String[]      @default([]) @map("ip_allow")
+  ipDeny         String[]      @default([]) @map("ip_deny")
+  appliedAt      DateTime?     @map("applied_at") @db.Timestamp(6)
+  applyError     String?       @map("apply_error") @db.Text
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  deployment Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  @@map("edge_settings")
 }
 
 model ServicePort {

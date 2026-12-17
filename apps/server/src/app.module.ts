@@ -56,6 +56,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { JobsModule } from './jobs/jobs.module';
 import { CoordinationModule } from './coordination/coordination.module';
 import { EngineModule } from './engine/engine.module';
+import { EdgeModule } from './edge/edge.module';
 import { ApplyModule } from './apply/apply.module';
 import { GraftsModule } from './grafts/grafts.module';
 import { GraftDoorsModule } from './grafts/grafts-doors.module';
@@ -118,6 +119,7 @@ import { graftImports } from './grafts/boot';
     NotificationsModule,
     JobsModule,
     EngineModule,
+    EdgeModule,
     GraftsModule,
     GraftDoorsModule
   ],
