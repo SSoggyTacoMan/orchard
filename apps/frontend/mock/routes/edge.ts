@@ -69,8 +69,7 @@ const REASONS = {
 	vercelOverCloudflare: 'Behind Cloudflare. Use one or the other.',
 	vercelGenerated: 'Needs your own domain.',
 	vercelNoOrigin: 'Needs an Orchard domain that skips Cloudflare.',
-	riskOther: 'Served elsewhere right now. Its Cloudflare traffic will come to Orchard instead.',
-	riskUnknown: "Couldn't check where this points. Its Cloudflare traffic will come to Orchard.",
+	notOrchard: 'Point it at Orchard first.',
 	lockNeedsProvider: 'Pick Cloudflare or Vercel first.',
 	lockNeedsApplied: 'Still setting up.',
 	lockNeedsProbe: 'Waiting for traffic through the provider.'
@@ -191,11 +190,6 @@ const blocked = (reason: string): ProviderOption => ({
 	blockedReason: reason,
 	riskReason: null
 });
-const risky = (reason: string): ProviderOption => ({
-	allowed: true,
-	blockedReason: null,
-	riskReason: reason
-});
 
 function probeMatches(provider: EdgeProvider, via: string | null) {
 	if (!via) return false;
@@ -298,14 +292,17 @@ export function edgeRoutes(r: Router, { store }: MockContext) {
 		else if (!cloudflareReady()) cloudflare = blocked(REASONS.cloudflareNotReady);
 		else if (kind === 'unsupported') cloudflare = blocked(REASONS.kindUnsupported);
 		else if (atVercel) cloudflare = blocked(REASONS.cloudflareOverVercel);
-		else if (h.origin === 'orchard' || h.path === 'unresolved') cloudflare = ALLOWED;
-		else if (h.origin === 'unknown') cloudflare = risky(REASONS.riskUnknown);
-		else cloudflare = risky(REASONS.riskOther);
+		else if (h.provider === 'cloudflare') cloudflare = ALLOWED;
+		else if (h.origin === 'orchard') cloudflare = ALLOWED;
+		else if (kind === 'saas' && h.path === 'unresolved') cloudflare = ALLOWED;
+		else cloudflare = blocked(REASONS.notOrchard);
 		let vercel: ProviderOption;
 		if (!status.gate.header) vercel = blocked(REASONS.gateNoHeader);
 		else if (!vercelReady()) vercel = blocked(REASONS.vercelNotReady);
 		else if (isAuto(host)) vercel = blocked(REASONS.vercelGenerated);
 		else if (behindCf) vercel = blocked(REASONS.vercelOverCloudflare);
+		else if (h.provider === 'vercel') vercel = ALLOWED;
+		else if (h.path !== 'direct' && h.path !== 'unresolved') vercel = blocked(REASONS.notOrchard);
 		else if (!origin || origin === host) vercel = blocked(REASONS.vercelNoOrigin);
 		else vercel = ALLOWED;
 		return { direct: ALLOWED, cloudflare, vercel };

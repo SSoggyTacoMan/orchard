@@ -114,7 +114,8 @@ test('vercel waits on setup, then on DNS, then on traffic', () => {
 		vercel: {
 			origin: 'web-abc.orchard.my',
 			records: [{ type: 'CNAME', name: 'app.example.com', value: 'cname.vercel-dns.com' }],
-			domainOk: false
+			domainOk: false,
+			where: 'your-dns' as const
 		}
 	};
 	assert.equal(domainHealth(dns).state, 'setup');
