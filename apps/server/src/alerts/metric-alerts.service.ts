@@ -9,6 +9,7 @@ import {
 import { Interval } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { VictoriaMetricsService } from '../metrics/victoria-metrics.service';
+import { StoreScopeService } from '../metrics/store-scope.service';
 import { ObservabilityService } from '../observability/observability.service';
 import type { IngressQueries } from '../metrics/ingress';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -123,6 +124,7 @@ export class MetricAlertsService {
     private readonly rules: NotificationRulesService,
     private readonly orgEvents: OrgEventsService,
     private readonly audit: AuditService,
+    private readonly scopes: StoreScopeService,
     @Optional() private readonly leader?: LeaderElectionService,
     @Optional() private readonly settings?: InstanceSettingsService
   ) {}
@@ -471,13 +473,14 @@ export class MetricAlertsService {
     ctx: MetricTarget
   ): Promise<Sample> {
     const def = metricDef(metric)!;
+    const metrics = this.vm.in(await this.scopes.forNamespace(ctx.namespace));
     if (def.requestRateGuard && ctx.ingress) {
-      const rate = await this.vm.queryInstantStrict(ctx.ingress.requestRate(RATE_WINDOW));
+      const rate = await metrics.queryInstantStrict(ctx.ingress.requestRate(RATE_WINDOW));
       if (rate.ok === false) return { kind: 'unknown', reason: rate.reason };
       const floor = rule.minRequestRate ?? DEFAULT_MIN_REQUEST_RATE;
       if ((rate.value ?? 0) < floor) return { kind: 'ok', value: null, empty: true };
     }
-    const result = await this.vm.queryInstantStrict(promql);
+    const result = await metrics.queryInstantStrict(promql);
     if (result.ok === false) return { kind: 'unknown', reason: result.reason };
     if (result.value === null) return { kind: 'ok', value: null, empty: true };
     return breaches(rule.comparator as Comparator, result.value, rule.threshold)

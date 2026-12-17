@@ -36,9 +36,12 @@ import {
 import {
   VictoriaMetricsService,
   escapeLabel,
+  type MetricsReader,
   type SeriesPoint
 } from '../metrics/victoria-metrics.service';
 import { SignalPresenceService } from '../metrics/signal-presence.service';
+import { StoreScopeService } from '../metrics/store-scope.service';
+import type { StoreScope } from '../metrics/store-scope';
 import { hasContainerSignal, httpFlavors } from '../metrics/signal-presence';
 
 interface BuildLogMessage {
@@ -173,8 +176,13 @@ export class ObservabilityService {
     private readonly orgEvents: OrgEventsService,
     private readonly vm: VictoriaMetricsService,
     private readonly requests: RequestsService,
-    private readonly presence: SignalPresenceService
+    private readonly presence: SignalPresenceService,
+    private readonly scopes: StoreScopeService
   ) {}
+
+  private async metricsFor(namespace: string): Promise<MetricsReader> {
+    return this.vm.in(await this.scopes.forNamespace(namespace));
+  }
 
   /**
    * Offset-addressed live tail of a deployment's build logs. The DB column is
@@ -400,15 +408,20 @@ export class ObservabilityService {
   private async recordedSignals(
     deploymentId: string
   ): Promise<{ container: boolean; http: boolean; access: boolean }> {
-    const [deployment, resolved, access, presence] = await Promise.all([
+    const [deployment, resolved, access] = await Promise.all([
       this.prisma.deployment.findUnique({
         where: { id: deploymentId },
         select: { namespace: true }
       }),
       this.ingressTarget(deploymentId).catch(() => null),
-      this.requests.recorded(deploymentId),
-      this.presence.current().catch(() => null)
+      this.requests.recorded(deploymentId)
     ]);
+    const presence = deployment?.namespace
+      ? await this.scopes
+          .forNamespace(deployment.namespace)
+          .then((scope) => this.presence.current(scope))
+          .catch(() => null)
+      : null;
     if (!presence) return { container: false, http: false, access };
     return {
       container: hasContainerSignal(presence, deployment?.namespace ?? null),
@@ -444,7 +457,9 @@ export class ObservabilityService {
   ): Promise<HttpMetricsSeries> {
     const resolved = await this.ingressTarget(deploymentId);
     if (!resolved) return emptyHttpMetrics(null);
-    const flavor = await this.flavorFor(resolved.target);
+    const scope = await this.scopes.forNamespace(resolved.target.namespace);
+    const metrics = this.vm.in(scope);
+    const flavor = await this.flavorFor(resolved.target, scope);
     const queries = ingressQueries(flavor, resolved.target);
     if (!queries) return emptyHttpMetrics(null);
 
@@ -452,7 +467,7 @@ export class ObservabilityService {
     const endSec = Math.floor(endMs / 1000);
     const stepSec = Math.max(1, Math.round(stepMs / 1000));
     const w = `${Math.max(60, stepSec * 2)}s`;
-    const range = (q: string) => this.vm.queryRange(q, startSec, endSec, stepSec);
+    const range = (q: string) => metrics.queryRange(q, startSec, endSec, stepSec);
     const quantile = (q: number) => {
       const promql = queries.latencyQuantileMs(q, w);
       return promql ? range(promql) : Promise.resolve([]);
@@ -467,7 +482,7 @@ export class ObservabilityService {
         quantile(0.5),
         quantile(0.95),
         quantile(0.99),
-        this.routesFor(queries, resolved.hosts, endSec - startSec),
+        this.routesFor(metrics, queries, resolved.hosts, endSec - startSec),
         ...STATUS_CLASSES.map((cls) => range(queries.statusRate(cls, w)))
       ]);
 
@@ -510,32 +525,33 @@ export class ObservabilityService {
     const endSec = Math.floor(endMs / 1000);
     const stepSec = Math.max(30, Math.round(stepMs / 1000));
     const w = `${stepSec}s`;
-    const present = await this.vm.queryInstant(
+    const metrics = await this.metricsFor(deployment.namespace);
+    const present = await metrics.queryInstant(
       `count(last_over_time(kube_pod_status_ready{${sel}}[${Math.max(3600, endSec - startSec)}s]))`
     );
     if (!present) return { available: false, restarts: [], waiting: [], notReady: [] };
     const [byReason, total, waiting, notReady] = await Promise.all([
-      this.vm.queryRangeGrouped(
+      metrics.queryRangeGrouped(
         `sum by (reason) (increase(kube_pod_container_status_restarts_total{${sel}}[${w}]) * on (namespace, pod, container) group_left (reason) max by (namespace, pod, container, reason) (kube_pod_container_status_last_terminated_reason{${sel}}))`,
         startSec,
         endSec,
         stepSec,
         'reason'
       ),
-      this.vm.queryRange(
+      metrics.queryRange(
         `sum(increase(kube_pod_container_status_restarts_total{${sel}}[${w}]))`,
         startSec,
         endSec,
         stepSec
       ),
-      this.vm.queryRangeGrouped(
+      metrics.queryRangeGrouped(
         `sum by (reason) (max_over_time(kube_pod_container_status_waiting_reason{${sel}}[${w}]))`,
         startSec,
         endSec,
         stepSec,
         'reason'
       ),
-      this.vm.queryRange(
+      metrics.queryRange(
         `sum(max_over_time(kube_pod_status_ready{${sel},condition="false"}[${w}]))`,
         startSec,
         endSec,
@@ -574,7 +590,9 @@ export class ObservabilityService {
     ]);
     if (!deployment?.namespace || volumes.length === 0) return { volumes: [] };
     const nodes = pods.map((p) => p.nodeName).filter((n): n is string => !!n);
-    const usage = nodes.length ? await this.k8sWorkload.volumeUsageOnNodes(nodes) : new Map();
+    const usage = nodes.length
+      ? await this.k8sWorkload.volumeUsageOnNodes(nodes, deployment.namespace)
+      : new Map();
     return {
       volumes: volumes.map((v) => {
         const claim = v.pvcName?.trim() || v.name;
@@ -727,11 +745,12 @@ export class ObservabilityService {
     const ns = escapeLabel(deployment.namespace);
     const podRe = deploymentPodRegex(deployment.name);
 
+    const metrics = await this.metricsFor(deployment.namespace);
     const [cpuMilli, memBytes] = await Promise.all([
-      this.vm.queryInstant(
+      metrics.queryInstant(
         `sum(rate(container_cpu_usage_seconds_total{namespace="${ns}",pod=~"${podRe}",container="",image=""}[60s])) * 1000`
       ),
-      this.vm.queryInstant(
+      metrics.queryInstant(
         `sum(container_memory_working_set_bytes{namespace="${ns}",pod=~"${podRe}",container="",image=""})`
       )
     ]);
@@ -754,9 +773,9 @@ export class ObservabilityService {
     if (ingress) {
       const w = '60s';
       [httpRequestRate, httpErrorRate, httpAvgLatency] = await Promise.all([
-        this.vm.queryInstant(ingress.requestRate(w)),
-        this.vm.queryInstant(ingress.errorPercent(w)),
-        this.vm.queryInstant(ingress.latencyAvgMs(w))
+        metrics.queryInstant(ingress.requestRate(w)),
+        metrics.queryInstant(ingress.errorPercent(w)),
+        metrics.queryInstant(ingress.latencyAvgMs(w))
       ]);
     }
 
@@ -964,10 +983,10 @@ export class ObservabilityService {
     return { target: { namespace: deployment.namespace, services: [...names] }, hosts };
   }
 
-  private async flavorFor(target: IngressTarget): Promise<string> {
+  private async flavorFor(target: IngressTarget, scope: StoreScope): Promise<string> {
     const configured = configuredAdapter();
     if (configured) return configured.id;
-    const presence = await this.presence.current().catch(() => null);
+    const presence = await this.presence.current(scope).catch(() => null);
     const found = presence ? httpFlavors(presence, target)[0] : undefined;
     return found ?? guessedAdapter().id;
   }
@@ -975,19 +994,21 @@ export class ObservabilityService {
   async ingressFor(deploymentId: string): Promise<IngressQueries | null> {
     const resolved = await this.ingressTarget(deploymentId);
     if (!resolved) return null;
-    return ingressQueries(await this.flavorFor(resolved.target), resolved.target);
+    const scope = await this.scopes.forNamespace(resolved.target.namespace);
+    return ingressQueries(await this.flavorFor(resolved.target, scope), resolved.target);
   }
 
   private async routesFor(
+    metrics: MetricsReader,
     queries: IngressQueries,
     hosts: Map<string, string[]>,
     windowSec: number
   ): Promise<HttpRoute[]> {
     const w = `${Math.max(60, Math.round(windowSec))}s`;
     const [requests, errors, latency] = await Promise.all([
-      this.vm.queryInstantGrouped(queries.routeRequests(w), queries.routeLabel),
-      this.vm.queryInstantGrouped(queries.routeErrors(w), queries.routeLabel),
-      this.vm.queryInstantGrouped(queries.routeLatencyMs(w), queries.routeLabel)
+      metrics.queryInstantGrouped(queries.routeRequests(w), queries.routeLabel),
+      metrics.queryInstantGrouped(queries.routeErrors(w), queries.routeLabel),
+      metrics.queryInstantGrouped(queries.routeLatencyMs(w), queries.routeLabel)
     ]);
     const routes = new Map<string, HttpRoute>();
     for (const [raw, rate] of requests) {

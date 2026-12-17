@@ -6,6 +6,7 @@ import { LeaderElectionService } from '../events/leader-election.service';
 import { LeaseService } from '../coordination/lease.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { VictoriaMetricsService, escapeLabel } from '../metrics/victoria-metrics.service';
+import { StoreScopeService } from '../metrics/store-scope.service';
 import { deploymentPodRegex } from '../metrics/pod-selector';
 import { ObservabilityService } from './observability.service';
 import { deployVerdict, type DeployVerdict, type VerdictWindow } from './verdict';
@@ -57,7 +58,8 @@ export class VerdictsService {
     private readonly lease: LeaseService,
     private readonly vm: VictoriaMetricsService,
     private readonly observability: ObservabilityService,
-    private readonly notifications: NotificationsService
+    private readonly notifications: NotificationsService,
+    private readonly scopes: StoreScopeService
   ) {}
 
   @Interval(SWEEP_MS)
@@ -152,11 +154,12 @@ export class VerdictsService {
     const sel = `namespace="${escapeLabel(release.deployment.namespace)}",pod=~"${deploymentPodRegex(release.deployment.name)}",container="",image=""`;
     const ingress = await this.observability.ingressFor(release.deploymentId).catch(() => null);
     const p95Query = ingress?.latencyQuantileMs(0.95, w) ?? null;
+    const metrics = this.vm.in(await this.scopes.forNamespace(release.deployment.namespace));
     const [rps, errorPct, p95, memory, restarts] = await Promise.all([
-      ingress ? this.vm.queryInstant(ingress.requestRate(w), at) : Promise.resolve(null),
-      ingress ? this.vm.queryInstant(ingress.errorPercent(w), at) : Promise.resolve(null),
-      p95Query ? this.vm.queryInstant(p95Query, at) : Promise.resolve(null),
-      this.vm.queryInstant(
+      ingress ? metrics.queryInstant(ingress.requestRate(w), at) : Promise.resolve(null),
+      ingress ? metrics.queryInstant(ingress.errorPercent(w), at) : Promise.resolve(null),
+      p95Query ? metrics.queryInstant(p95Query, at) : Promise.resolve(null),
+      metrics.queryInstant(
         `avg_over_time(sum(container_memory_working_set_bytes{${sel}})[${w}:60s])`,
         at
       ),

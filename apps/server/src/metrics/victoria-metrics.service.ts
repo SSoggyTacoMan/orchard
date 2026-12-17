@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { metricsScopeFilter, type StoreScope } from './store-scope';
 
 export interface SeriesPoint {
   x: number;
@@ -45,24 +46,18 @@ export function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * The one client for the metrics store. Every PromQL in the server goes
- * through here so the base URL, timeout and response parsing exist once.
- *
- * Two shapes of the instant query on purpose. `queryInstant` folds every
- * failure into null, which is what a dashboard wants: an empty stat, not an
- * error page. `queryInstantStrict` keeps "the store did not answer" apart
- * from "the store answered with no series", because an alert that reads an
- * outage as a zero would silently resolve itself the moment the metrics
- * store went away.
- */
-@Injectable()
-export class VictoriaMetricsService {
-  private readonly logger = new Logger(VictoriaMetricsService.name);
+export class MetricsReader {
+  constructor(
+    private readonly base: string,
+    private readonly logger: Logger,
+    readonly scope: StoreScope
+  ) {}
 
-  readonly base =
-    process.env.VICTORIAMETRICS_URL ??
-    'http://victoriametrics.orchard-metrics.svc.cluster.local:8428';
+  private url(path: string, params: URLSearchParams): string {
+    const filter = metricsScopeFilter(this.scope);
+    if (filter) params.set('extra_filters', filter);
+    return `${this.base}${path}?${params}`;
+  }
 
   async queryInstant(promql: string, timeSec?: number): Promise<number | null> {
     const result = await this.queryInstantStrict(promql, timeSec);
@@ -72,7 +67,7 @@ export class VictoriaMetricsService {
   async queryInstantStrict(promql: string, timeSec?: number): Promise<InstantResult> {
     const params = new URLSearchParams({ query: promql });
     if (timeSec != null) params.set('time', String(timeSec));
-    const url = `${this.base}/api/v1/query?${params}`;
+    const url = this.url('/api/v1/query', params);
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(QUERY_TIMEOUT_MS) });
       if (!res.ok) {
@@ -111,8 +106,7 @@ export class VictoriaMetricsService {
     promql: string,
     timeoutMs = QUERY_TIMEOUT_MS
   ): Promise<{ metric: Record<string, string>; value: number }[]> {
-    const params = new URLSearchParams({ query: promql });
-    const url = `${this.base}/api/v1/query?${params}`;
+    const url = this.url('/api/v1/query', new URLSearchParams({ query: promql }));
     let res: Response;
     try {
       res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
@@ -154,13 +148,15 @@ export class VictoriaMetricsService {
     stepSec: number,
     label: string | null
   ): Promise<GroupedSeries[]> {
-    const params = new URLSearchParams({
-      query: promql,
-      start: String(startSec),
-      end: String(endSec),
-      step: String(stepSec)
-    });
-    const url = `${this.base}/api/v1/query_range?${params}`;
+    const url = this.url(
+      '/api/v1/query_range',
+      new URLSearchParams({
+        query: promql,
+        start: String(startSec),
+        end: String(endSec),
+        step: String(stepSec)
+      })
+    );
     let res: Response;
     try {
       res = await fetch(url, { signal: AbortSignal.timeout(QUERY_TIMEOUT_MS) });
@@ -184,5 +180,18 @@ export class VictoriaMetricsService {
       points: r.values.map(([t, v]) => ({ x: t * 1000, y: Number(v) }))
     }));
     return label ? series.sort((a, b) => a.key.localeCompare(b.key)) : series;
+  }
+}
+
+@Injectable()
+export class VictoriaMetricsService {
+  private readonly logger = new Logger(VictoriaMetricsService.name);
+
+  readonly base =
+    process.env.VICTORIAMETRICS_URL ??
+    'http://victoriametrics.orchard-metrics.svc.cluster.local:8428';
+
+  in(scope: StoreScope): MetricsReader {
+    return new MetricsReader(this.base, this.logger, scope);
   }
 }

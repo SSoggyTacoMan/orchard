@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ObservabilityService, type LogEntry } from '../observability/observability.service';
-import { LogsStoreError, VictoriaLogsService } from './victoria-logs.service';
+import { LogsStoreError, VictoriaLogsService, type LogsReader } from './victoria-logs.service';
+import { StoreScopeService } from '../metrics/store-scope.service';
 import { rowsToEntries } from './entries';
 import {
   LOG_LEVELS,
@@ -119,7 +120,8 @@ export class LogsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly store: VictoriaLogsService,
-    private readonly observability: ObservabilityService
+    private readonly observability: ObservabilityService,
+    private readonly scopes: StoreScopeService
   ) {}
 
   private async scopeOf(deploymentId: string) {
@@ -129,6 +131,10 @@ export class LogsService {
     });
     if (!deployment?.namespace) throw new NotFoundException('Deployment not found');
     return { namespace: deployment.namespace, app: deployment.name };
+  }
+
+  private async logsFor(namespace: string): Promise<LogsReader> {
+    return this.store.in(await this.scopes.forNamespace(namespace));
   }
 
   async search(deploymentId: string, params: SearchParams): Promise<SearchResult> {
@@ -155,7 +161,7 @@ export class LogsService {
         before: before && { time: before.time, skip: before.skip },
         limit: limit + 1
       });
-      const rows = await this.store.query(query);
+      const rows = await (await this.logsFor(scope.namespace)).query(query);
       if (rows.length > 0 || cursor) {
         const page = rows.slice(0, limit);
         const more = rows.length > limit;
@@ -193,7 +199,9 @@ export class LogsService {
     const scope = await this.scopeOf(deploymentId);
     try {
       const filter = buildFilter({ ...scope, kind: 'app', start: params.start, end: params.end });
-      const hits = await this.store.hits(filter, {
+      const hits = await (
+        await this.logsFor(scope.namespace)
+      ).hits(filter, {
         start: new Date(params.start),
         end: new Date(params.end),
         stepMs: params.stepMs,
@@ -218,7 +226,9 @@ export class LogsService {
   ): Promise<{ source: LogSource; entries: LogEntry[] }> {
     const scope = await this.scopeOf(deploymentId);
     try {
-      const rows = await this.store.query(
+      const rows = await (
+        await this.logsFor(scope.namespace)
+      ).query(
         buildContext({
           ...scope,
           pod: params.pod,

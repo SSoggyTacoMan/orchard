@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { LeaderElectionService } from '../events/leader-election.service';
 import { ObservabilityService } from './observability.service';
 import { VictoriaLogsService } from '../logs/victoria-logs.service';
+import { StoreScopeService } from '../metrics/store-scope.service';
 import { buildSearch } from '../logs/logsql';
 import { rowsToEntries } from '../logs/entries';
 
@@ -50,7 +51,8 @@ export class ErrorIngestService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly leader: LeaderElectionService,
     private readonly observability: ObservabilityService,
-    private readonly logsStore: VictoriaLogsService
+    private readonly logsStore: VictoriaLogsService,
+    private readonly scopes: StoreScopeService
   ) {}
 
   onModuleInit() {
@@ -204,7 +206,8 @@ export class ErrorIngestService implements OnModuleInit, OnModuleDestroy {
     if (!deployment?.namespace) return null;
     const end = Date.now();
     try {
-      const rows = await this.logsStore.query(
+      const logs = this.logsStore.in(await this.scopes.forNamespace(deployment.namespace));
+      const rows = await logs.query(
         buildSearch({
           namespace: deployment.namespace,
           app: deployment.name,

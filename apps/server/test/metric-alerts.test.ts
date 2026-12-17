@@ -17,6 +17,7 @@ import { MetricAlertsService } from '../src/alerts/metric-alerts.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { haproxy } from '../src/metrics/ingress/haproxy';
 import { traefik } from '../src/metrics/ingress/traefik';
+import { clusterScope } from '../src/metrics/store-scope';
 
 const target: MetricTarget = {
   namespace: 'proj-ns',
@@ -214,9 +215,12 @@ function statesHarness(opts: { value: number | null; ok?: boolean; running?: boo
     }
   };
   service.observability = { ingressFor: async () => null };
+  service.scopes = { forNamespace: async () => clusterScope('home') };
   service.vm = {
-    queryInstantStrict: async () =>
-      opts.ok === false ? { ok: false, reason: 'down' } : { ok: true, value: opts.value }
+    in: () => ({
+      queryInstantStrict: async () =>
+        opts.ok === false ? { ok: false, reason: 'down' } : { ok: true, value: opts.value }
+    })
   };
   return service;
 }

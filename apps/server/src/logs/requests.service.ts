@@ -1,6 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { LogsStoreError, VictoriaLogsService, type LogRow } from './victoria-logs.service';
+import {
+  LogsStoreError,
+  VictoriaLogsService,
+  type LogRow,
+  type LogsReader
+} from './victoria-logs.service';
+import { StoreScopeService } from '../metrics/store-scope.service';
 import {
   buildAccessPresence,
   buildClients,
@@ -108,8 +114,13 @@ export function toLatency(rows: LogRow[]): { p50: Point[]; p95: Point[]; p99: Po
 export class RequestsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly store: VictoriaLogsService
+    private readonly store: VictoriaLogsService,
+    private readonly scopes: StoreScopeService
   ) {}
+
+  async logsFor(namespace: string): Promise<LogsReader> {
+    return this.store.in(await this.scopes.forNamespace(namespace));
+  }
 
   private readonly recordedCache = new Map<string, { value: boolean; at: number }>();
 
@@ -123,7 +134,9 @@ export class RequestsService {
     if (cached && Date.now() - cached.at < RECORDED_TTL_MS) return cached.value;
     const end = Date.now();
     const value = await this.scope(deploymentId, end - ACCESS_LOOKBACK_MS, end)
-      .then((opts) => this.store.query(buildAccessPresence(opts), { timeoutMs: 5_000 }))
+      .then(async (opts) =>
+        (await this.logsFor(opts.namespace)).query(buildAccessPresence(opts), { timeoutMs: 5_000 })
+      )
       .then((rows) => rows.length > 0)
       .catch(() => false);
     if (this.recordedCache.size > 5_000) this.recordedCache.clear();
@@ -142,18 +155,22 @@ export class RequestsService {
 
   async routes(deploymentId: string, start: number, end: number, limit = 50): Promise<RouteStat[]> {
     const opts = await this.scope(deploymentId, start, end);
-    const rows = await this.store.query(buildRouteStats({ ...opts, limit }));
+    const rows = await (
+      await this.logsFor(opts.namespace)
+    ).query(buildRouteStats({ ...opts, limit }));
     return toRouteStats(rows, opts.app, (end - start) / 1000);
   }
 
   async latency(deploymentId: string, start: number, end: number, stepMs: number) {
     const opts = await this.scope(deploymentId, start, end);
-    return toLatency(await this.store.query(buildLatencySeries(opts, stepMs)));
+    return toLatency(
+      await (await this.logsFor(opts.namespace)).query(buildLatencySeries(opts, stepMs))
+    );
   }
 
   async slowest(deploymentId: string, start: number, end: number, n = 20): Promise<RequestRow[]> {
     const opts = await this.scope(deploymentId, start, end);
-    return (await this.store.query(buildSlowest(opts, n))).map(toRequest);
+    return (await (await this.logsFor(opts.namespace)).query(buildSlowest(opts, n))).map(toRequest);
   }
 
   async recent(
@@ -164,13 +181,15 @@ export class RequestsService {
     filters: RecentFilters = {}
   ): Promise<RequestRow[]> {
     const opts = await this.scope(deploymentId, start, end);
-    return (await this.store.query(buildRecent(opts, n, filters))).map(toRequest);
+    const logs = await this.logsFor(opts.namespace);
+    return (await logs.query(buildRecent(opts, n, filters))).map(toRequest);
   }
 
   async clients(deploymentId: string, start: number, end: number, n = 10) {
     const opts = await this.scope(deploymentId, start, end);
     const q = buildClients(opts, n);
-    const [ips, agents] = await Promise.all([this.store.query(q.ips), this.store.query(q.agents)]);
+    const logs = await this.logsFor(opts.namespace);
+    const [ips, agents] = await Promise.all([logs.query(q.ips), logs.query(q.agents)]);
     return {
       ips: ips.map((r) => ({ value: r.client_ip ?? '', count: num(r.hits) ?? 0 })),
       agents: agents.map((r) => ({ value: r.user_agent ?? '', count: num(r.hits) ?? 0 }))

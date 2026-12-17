@@ -6,8 +6,11 @@ import { forecastMemoryLimit, linearFit, projection } from './forecast';
 import { classifyFromPeaks } from '../rightsizing/recommend';
 import { assemblePeaks, peakKey, peakQueries, type ClusterPeaks } from './usage-peaks';
 import { parseMemory } from '../kubernetes/quantity';
+import { StoreScopeService } from './store-scope.service';
+import { scopeKey, type StoreScope } from './store-scope';
 import {
   VictoriaMetricsService,
+  type MetricsReader,
   escapeLabel,
   escapeRegex,
   type GroupedSeries,
@@ -45,8 +48,13 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly vm: VictoriaMetricsService
+    private readonly vm: VictoriaMetricsService,
+    private readonly scopes: StoreScopeService
   ) {}
+
+  private async metricsFor(namespace: string): Promise<MetricsReader> {
+    return this.vm.in(await this.scopes.forNamespace(namespace));
+  }
 
   // Provisioning view: for every deployment & database in the org, compare its requested
   // resources against the p95 actual usage over the window. Used to surface over/underprovisioning.
@@ -54,7 +62,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     string,
     { at: number; value: Promise<ProvisioningReport> }
   >();
-  private readonly peaksInFlight = new Map<number, Promise<ClusterPeaks>>();
+  private readonly peaksInFlight = new Map<string, Promise<ClusterPeaks>>();
   private redis: Redis | null = null;
 
   onModuleInit() {
@@ -84,16 +92,16 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async clusterPeaks(rangeSeconds: number): Promise<ClusterPeaks> {
-    const key = `${PEAKS_KEY}:${rangeSeconds}`;
+  private async clusterPeaks(scope: StoreScope, rangeSeconds: number): Promise<ClusterPeaks> {
+    const key = `${PEAKS_KEY}:${scopeKey(scope)}:${rangeSeconds}`;
     const cached = await this.readPeaks(key);
     if (cached && Date.now() - cached.at < PEAKS_FRESH_MS) return cached;
-    let run = this.peaksInFlight.get(rangeSeconds);
+    let run = this.peaksInFlight.get(key);
     if (!run) {
-      run = this.refreshPeaks(rangeSeconds, key).finally(() =>
-        this.peaksInFlight.delete(rangeSeconds)
+      run = this.refreshPeaks(scope, rangeSeconds, key).finally(() =>
+        this.peaksInFlight.delete(key)
       );
-      this.peaksInFlight.set(rangeSeconds, run);
+      this.peaksInFlight.set(key, run);
     }
     try {
       return await run;
@@ -103,7 +111,11 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async refreshPeaks(rangeSeconds: number, key: string): Promise<ClusterPeaks> {
+  private async refreshPeaks(
+    scope: StoreScope,
+    rangeSeconds: number,
+    key: string
+  ): Promise<ClusterPeaks> {
     const redis = this.redis;
     const locked = redis
       ? await redis.set(`${key}:lock`, '1', 'PX', PEAKS_LOCK_MS, 'NX').catch(() => 'OK')
@@ -117,10 +129,11 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     }
     try {
       const q = peakQueries(rangeSeconds);
+      const metrics = this.vm.in(scope);
       const grouped = async <K extends string>(queries: Record<K, string>) => {
         const out = {} as Record<K, Map<string, number>>;
         for (const field of Object.keys(queries) as K[]) {
-          out[field] = await this.vm.queryInstantGrouped(queries[field], 'orchard_key');
+          out[field] = await metrics.queryInstantGrouped(queries[field], 'orchard_key');
         }
         return out;
       };
@@ -215,7 +228,23 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
       verdict: 'over' | 'under' | 'ok' | 'unknown';
     }[] = [];
 
-    const peaks = await this.clusterPeaks(rangeSeconds);
+    const namespaces = new Set<string>();
+    for (const p of projects) {
+      for (const d of p.deployments)
+        if (d.namespace || p.namespace) namespaces.add(d.namespace || p.namespace);
+      for (const db of p.databases) if (db.namespace) namespaces.add(db.namespace);
+    }
+    const scopeOf = new Map<string, StoreScope>();
+    for (const ns of namespaces) scopeOf.set(ns, await this.scopes.forNamespace(ns));
+    const peaksByScope = new Map<string, ClusterPeaks>();
+    for (const scope of scopeOf.values()) {
+      const k = scopeKey(scope);
+      if (!peaksByScope.has(k)) peaksByScope.set(k, await this.clusterPeaks(scope, rangeSeconds));
+    }
+    const peaksFor = (ns: string) => {
+      const scope = scopeOf.get(ns);
+      return scope ? peaksByScope.get(scopeKey(scope)) : undefined;
+    };
 
     for (const p of projects) {
       for (const d of p.deployments) {
@@ -223,7 +252,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
         const requestedCpu = (d.cpuRequestMilli ?? 0) * (d.replicas ?? 1);
         const requestedMem =
           (d.memoryRequestBytes ? Number(d.memoryRequestBytes) : 0) * (d.replicas ?? 1);
-        const peak = ns ? peaks.apps[peakKey(ns, d.name)] : undefined;
+        const peak = ns ? peaksFor(ns)?.apps[peakKey(ns, d.name)] : undefined;
         const cpu = peak?.cpuP95 ?? null;
         const mem = peak?.memoryP95 ?? null;
         const cpuUtil = requestedCpu > 0 && cpu !== null ? cpu / requestedCpu : null;
@@ -260,7 +289,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
         if (!db.namespace || !db.clusterName) continue;
         const requestedCpu = db.cpuRequestMilli ?? 0;
         const requestedMem = db.memoryRequestBytes ? Number(db.memoryRequestBytes) : 0;
-        const peak = peaks.databases[peakKey(db.namespace, db.clusterName)];
+        const peak = peaksFor(db.namespace)?.databases[peakKey(db.namespace, db.clusterName)];
         const cpu = peak?.cpuP95 ?? null;
         const mem = peak?.memoryP95 ?? null;
         const cpuUtil = requestedCpu > 0 && cpu !== null ? cpu / requestedCpu : null;
@@ -316,12 +345,13 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
 
     const startSec = Math.floor(args.startMs / 1000);
     const endSec = Math.floor(args.endMs / 1000);
+    const metrics = await this.metricsFor(args.namespace);
 
     const [cpu, mem, rx, tx] = await Promise.all([
-      this.vm.queryRange(queries.cpu, startSec, endSec, stepSec),
-      this.vm.queryRange(queries.mem, startSec, endSec, stepSec),
-      this.vm.queryRange(queries.rx, startSec, endSec, stepSec),
-      this.vm.queryRange(queries.tx, startSec, endSec, stepSec)
+      metrics.queryRange(queries.cpu, startSec, endSec, stepSec),
+      metrics.queryRange(queries.mem, startSec, endSec, stepSec),
+      metrics.queryRange(queries.rx, startSec, endSec, stepSec),
+      metrics.queryRange(queries.tx, startSec, endSec, stepSec)
     ]);
 
     return {
@@ -373,7 +403,8 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     if (!(limitBytes > 0) || pods.length === 0) return null;
     const now = Date.now();
     const endSec = Math.floor(now / 1000);
-    const groups = await this.vm.queryRangeGrouped(
+    const metrics = await this.metricsFor(deployment.namespace);
+    const groups = await metrics.queryRangeGrouped(
       `sum by (pod) (container_memory_working_set_bytes{namespace="${escapeLabel(deployment.namespace)}",pod=~"${deploymentPodRegex(deployment.name)}",container="",image=""})`,
       endSec - 6 * 3600,
       endSec,
@@ -414,7 +445,8 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     const stepSec = Math.max(1, Math.round(args.stepMs / 1000));
     const rateWin = Math.max(60, stepSec * 2);
     const query = `100 * sum(rate(container_cpu_cfs_throttled_periods_total{${sel}}[${rateWin}s])) / sum(rate(container_cpu_cfs_periods_total{${sel}}[${rateWin}s]))`;
-    const points = await this.vm.queryRange(
+    const metrics = await this.metricsFor(args.namespace);
+    const points = await metrics.queryRange(
       query,
       Math.floor(args.startMs / 1000),
       Math.floor(args.endMs / 1000),
@@ -445,12 +477,13 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
 
     const startSec = Math.floor(args.startMs / 1000);
     const endSec = Math.floor(args.endMs / 1000);
+    const metrics = await this.metricsFor(args.namespace);
 
     const [cpu, mem, rx, tx] = await Promise.all([
-      this.vm.queryRange(queries.cpu, startSec, endSec, stepSec),
-      this.vm.queryRange(queries.mem, startSec, endSec, stepSec),
-      this.vm.queryRange(queries.rx, startSec, endSec, stepSec),
-      this.vm.queryRange(queries.tx, startSec, endSec, stepSec)
+      metrics.queryRange(queries.cpu, startSec, endSec, stepSec),
+      metrics.queryRange(queries.mem, startSec, endSec, stepSec),
+      metrics.queryRange(queries.rx, startSec, endSec, stepSec),
+      metrics.queryRange(queries.tx, startSec, endSec, stepSec)
     ]);
 
     const instance = `namespace="${ns}",pod=~"${escapeRegex(args.podPrefix)}-[0-9]+"`;
@@ -471,7 +504,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     const ids = Object.keys(extra) as DatabaseSeriesId[];
     const extraPoints = await Promise.all(
       ids.map((id) =>
-        this.vm
+        metrics
           .queryRange(extra[id], startSec, endSec, stepSec)
           .then((points) => points.filter((p) => Number.isFinite(p.y)))
           .catch(() => [] as SeriesPoint[])
@@ -517,12 +550,13 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
 
     const startSec = Math.floor(args.startMs / 1000);
     const endSec = Math.floor(args.endMs / 1000);
+    const metrics = await this.metricsFor(args.namespace);
 
     const [cpu, mem, rx, tx] = await Promise.all([
-      this.vm.queryRangeGrouped(queries.cpu, startSec, endSec, stepSec, 'pod'),
-      this.vm.queryRangeGrouped(queries.mem, startSec, endSec, stepSec, 'pod'),
-      this.vm.queryRangeGrouped(queries.rx, startSec, endSec, stepSec, 'pod'),
-      this.vm.queryRangeGrouped(queries.tx, startSec, endSec, stepSec, 'pod')
+      metrics.queryRangeGrouped(queries.cpu, startSec, endSec, stepSec, 'pod'),
+      metrics.queryRangeGrouped(queries.mem, startSec, endSec, stepSec, 'pod'),
+      metrics.queryRangeGrouped(queries.rx, startSec, endSec, stepSec, 'pod'),
+      metrics.queryRangeGrouped(queries.tx, startSec, endSec, stepSec, 'pod')
     ]);
 
     const scale = (g: GroupedSeries[], f: number) =>

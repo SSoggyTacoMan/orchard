@@ -2,6 +2,7 @@ import { Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/commo
 import { PrismaService } from '../prisma/prisma.service';
 import { QuotasService } from '../quotas/quotas.service';
 import { VictoriaMetricsService, escapeLabel } from '../metrics/victoria-metrics.service';
+import { StoreScopeService } from '../metrics/store-scope.service';
 import { deploymentPodRegex } from '../metrics/pod-selector';
 import {
   recommendResources,
@@ -37,7 +38,8 @@ export class RightsizingService {
     private readonly prisma: PrismaService,
     private readonly vm: VictoriaMetricsService,
     @Inject(forwardRef(() => QuotasService))
-    private readonly quotas: QuotasService
+    private readonly quotas: QuotasService,
+    private readonly scopes: StoreScopeService
   ) {}
 
   async recommend(
@@ -74,20 +76,21 @@ export class RightsizingService {
     const endSec = Math.floor(now / 1000);
     const startSec = endSec - WINDOW_DAYS * 86400;
     const sel = `namespace="${escapeLabel(deployment.namespace)}",pod=~"${deploymentPodRegex(deployment.name)}",container="",image=""`;
+    const metrics = this.vm.in(await this.scopes.forNamespace(deployment.namespace));
     const [memory, cpu, throttle] = await Promise.all([
-      this.vm.queryRange(
+      metrics.queryRange(
         `max(sum by (pod) (container_memory_working_set_bytes{${sel}}))`,
         startSec,
         endSec,
         STEP_SEC
       ),
-      this.vm.queryRange(
+      metrics.queryRange(
         `max(sum by (pod) (rate(container_cpu_usage_seconds_total{${sel}}[5m]))) * 1000`,
         startSec,
         endSec,
         STEP_SEC
       ),
-      this.vm
+      metrics
         .queryRange(
           `max(100 * sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{${sel}}[5m])) / sum by (pod) (rate(container_cpu_cfs_periods_total{${sel}}[5m])))`,
           startSec,

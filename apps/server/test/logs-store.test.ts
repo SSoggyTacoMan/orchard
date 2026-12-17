@@ -12,6 +12,7 @@ import { rowsToEntries } from '../src/logs/entries';
 import { exactTime } from '../src/logs/logsql';
 import { parseJsonLines, type LogRow } from '../src/logs/victoria-logs.service';
 import { parseRange } from '../src/logs/logs.controller';
+import { clusterScope } from '../src/metrics/store-scope';
 
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
@@ -100,7 +101,13 @@ function service(store: ReturnType<typeof fakeStore>) {
       throw new Error('live read not expected');
     }
   };
-  return new LogsService(prisma as any, store as any, observability as any);
+  const scopes = { forNamespace: async () => clusterScope('home') };
+  return new LogsService(
+    prisma as any,
+    { in: () => store } as any,
+    observability as any,
+    scopes as any
+  );
 }
 
 const WINDOW = {
