@@ -8,20 +8,18 @@
 		ModalIntro,
 		Stack
 	} from '$lib/components/ui';
-	import type { DeploymentEdge, EdgeDomain } from './edge-api';
+	import type { EdgeDomain } from './edge-api';
 
 	let {
 		open = $bindable(false),
 		domain,
 		risk,
-		limits,
 		saving = false,
 		onConfirm
 	}: {
 		open: boolean;
 		domain: EdgeDomain | null;
 		risk: string | null;
-		limits: DeploymentEdge['limits'];
 		saving?: boolean;
 		onConfirm: () => void;
 	} = $props();
@@ -41,9 +39,7 @@
 			tone="neutral"
 			title="Use Cloudflare"
 			description={domain?.host}
-		>
-			{limits.timeoutSeconds} s timeout, {limits.maxBodyMb} MB upload limit.
-		</ModalIntro>
+		/>
 		{#if risk}
 			<Alert tone="warning">{risk}</Alert>
 			{#if chain.length > 1}

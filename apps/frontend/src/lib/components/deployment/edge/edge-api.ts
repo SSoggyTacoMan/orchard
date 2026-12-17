@@ -92,7 +92,6 @@ export interface DeploymentEdge {
 	applied: boolean;
 	rulesError: string | null;
 	ruleSupport: Record<keyof EdgePresets, Record<RuleProvider, RuleSupport>>;
-	limits: { maxBodyMb: number; timeoutSeconds: number };
 }
 
 export interface EdgeStatus {

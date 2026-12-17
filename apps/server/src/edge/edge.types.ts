@@ -97,7 +97,6 @@ export interface DeploymentEdge {
   applied: boolean;
   rulesError: string | null;
   ruleSupport: typeof RULE_SUPPORT;
-  limits: { maxBodyMb: number; timeoutSeconds: number };
 }
 
 export interface EdgeStatus {
@@ -115,8 +114,6 @@ export interface EdgeStatus {
   sync: { at: string | null; error: string | null };
   error: string | null;
 }
-
-export const EDGE_LIMITS = { maxBodyMb: 500, timeoutSeconds: 125 } as const;
 
 export const DEFAULT_PRESETS: EdgePresets = {
   attackMode: false,

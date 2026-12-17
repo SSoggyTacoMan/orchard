@@ -47,7 +47,6 @@ import { EdgeProbeService } from './edge-probe.service';
 import { EdgeVercelSync } from './edge-vercel-sync.service';
 import {
   DEFAULT_PRESETS,
-  EDGE_LIMITS,
   RULE_SUPPORT,
   EDGE_PROVIDERS,
   LOCK_MODES,
@@ -429,8 +428,7 @@ export class EdgeService {
         presets,
         applied: false,
         rulesError: null,
-        ruleSupport: RULE_SUPPORT,
-        limits: { ...EDGE_LIMITS }
+        ruleSupport: RULE_SUPPORT
       };
     }
     const ingresses = await this.ingressesFor(deploymentId);
@@ -444,8 +442,7 @@ export class EdgeService {
       presets,
       applied: rules.applied,
       rulesError: rules.error,
-      ruleSupport: RULE_SUPPORT,
-      limits: { ...EDGE_LIMITS }
+      ruleSupport: RULE_SUPPORT
     };
   }
 

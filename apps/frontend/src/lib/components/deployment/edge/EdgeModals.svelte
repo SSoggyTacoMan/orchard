@@ -22,7 +22,6 @@
 		bind:open={edge.cloudflareOpen}
 		domain={cloudflare}
 		risk={edge.cloudflareRisk}
-		limits={edge.data.limits}
 		saving={!!cloudflare && edge.busyId === cloudflare.ingressId}
 		onConfirm={() => edge.confirmCloudflare()}
 	/>

@@ -398,8 +398,7 @@ export function edgeRoutes(r: Router, { store }: MockContext) {
 		const base = {
 			presets: presetsOf(d),
 			ruleSupport: RULE_SUPPORT,
-			rulesError: rulesErrors.get(d.id) ?? null,
-			limits: { maxBodyMb: 500, timeoutSeconds: 125 }
+			rulesError: rulesErrors.get(d.id) ?? null
 		};
 		if (!available()) {
 			return {
