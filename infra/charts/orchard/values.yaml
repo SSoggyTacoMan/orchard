@@ -37,7 +37,7 @@ frontend:
   replicas: 2
   image:
     name: frontend
-    tag: "1.95.0"
+    tag: "1.96.0"
   service:
     port: 3000
   resources:
@@ -83,7 +83,7 @@ server:
   replicas: 2
   image:
     name: server
-    tag: "2.103.0"
+    tag: "2.104.0"
   service:
     port: 3001
   resources:
@@ -327,7 +327,7 @@ mcp:
   replicas: 1
   image:
     name: mcp
-    tag: "2.103.0"
+    tag: "2.104.0"
   service:
     port: 3100
   resources:

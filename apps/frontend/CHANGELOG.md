@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.96.0](https://github.com/hackclub/orchard/compare/frontend/v1.95.0...frontend/v1.96.0) (2026-12-17)
+
+
+### Features
+
+* **server:** lock cloudflare domains automatically ([cf16bf2](https://github.com/hackclub/orchard/commit/cf16bf2e30221297d6e32ad2f8dd5cc6d9af78af))
+
 ## [1.95.0](https://github.com/hackclub/orchard/compare/frontend/v1.94.1...frontend/v1.95.0) (2026-12-17)
 
 

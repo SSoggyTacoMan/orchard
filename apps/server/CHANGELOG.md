@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.104.0](https://github.com/hackclub/orchard/compare/server/v2.103.0...server/v2.104.0) (2026-12-17)
+
+
+### Features
+
+* **server:** lock cloudflare domains automatically ([cf16bf2](https://github.com/hackclub/orchard/commit/cf16bf2e30221297d6e32ad2f8dd5cc6d9af78af))
+
+
+### Bug Fixes
+
+* **server:** check tenant secret binding when connecting a cluster ([ccfa4f3](https://github.com/hackclub/orchard/commit/ccfa4f37b64c5ba8c3d124be74d61aa447c568e5))
+* **server:** probe across namespaces only after both controls answer ([0584f25](https://github.com/hackclub/orchard/commit/0584f251d630bfbbc8d27ede2ba60b721bb610ee))
+
 ## [2.103.0](https://github.com/hackclub/orchard/compare/server/v2.102.2...server/v2.103.0) (2026-12-17)
 
 
