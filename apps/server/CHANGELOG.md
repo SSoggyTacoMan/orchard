@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.102.1](https://github.com/hackclub/orchard/compare/server/v2.102.0...server/v2.102.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **server:** turn off vercel rewrite caching ([58812fd](https://github.com/hackclub/orchard/commit/58812fdb78a7a1cf03e8d55c1370f62c9ef6593f))
+
 ## [2.102.0](https://github.com/hackclub/orchard/compare/server/v2.101.2...server/v2.102.0) (2026-12-17)
 
 

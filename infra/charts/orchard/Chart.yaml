@@ -2,5 +2,5 @@ apiVersion: v2
 name: orchard
 description: Orchard — frontend, server, image builders, metrics, and CNPG Postgres
 type: application
-version: 2.102.0
-appVersion: "2.102.0"
+version: 2.102.1
+appVersion: "2.102.1"
