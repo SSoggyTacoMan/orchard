@@ -1,5 +1,6 @@
 {{- $_ := include "member.clusterId" . }}
 {{- if .Values.createNamespace }}
+{{- if ne .Values.namespace .Release.Namespace }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -7,7 +8,8 @@ metadata:
   labels:
     app.kubernetes.io/part-of: orchard
     app.kubernetes.io/managed-by: helm
-{{- if and (include "member.shipping" .) (ne .Values.metrics.namespace .Values.namespace) }}
+{{- end }}
+{{- if and (include "member.shipping" .) (ne .Values.metrics.namespace .Values.namespace) (ne .Values.metrics.namespace .Release.Namespace) }}
 ---
 apiVersion: v1
 kind: Namespace
