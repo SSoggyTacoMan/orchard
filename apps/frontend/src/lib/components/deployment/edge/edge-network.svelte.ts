@@ -47,9 +47,27 @@ export class EdgeNetwork {
 	vercelOpen = $state(false);
 	vercelId = $state<string | null>(null);
 
+	#autoChecked = new Set<string>();
+
 	constructor(deploymentId: () => string) {
 		this.#deploymentId = deploymentId;
 		this.#query = createQuery(() => edgeQueryOptions(deploymentId()));
+		$effect(() => {
+			const data = this.data;
+			const id = deploymentId();
+			if (!data || this.#autoChecked.has(id)) return;
+			if (!data.domains.some((d) => d.checkedAt === null)) return;
+			this.#autoChecked.add(id);
+			void this.#quietCheck(id);
+		});
+	}
+
+	async #quietCheck(id: string) {
+		try {
+			queryClient.setQueryData(edgeKey(id), await checkEdge(id));
+		} catch {
+			return;
+		}
 	}
 
 	get data(): DeploymentEdge | null {
