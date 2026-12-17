@@ -1,4 +1,3 @@
-import * as k8s from '@kubernetes/client-node';
 import { KubernetesService } from '../src/kubernetes/kubernetes.service';
 import {
   cnpgOperatorNamespace,
@@ -10,10 +9,9 @@ async function main() {
   const [namespace, mode = 'full'] = process.argv.slice(2);
   if (!namespace) throw new Error('usage: netpol-e2e-policies <namespace> [full|deny-only]');
 
-  const kc = new k8s.KubeConfig();
-  kc.loadFromDefault();
-  const kube = Object.create(KubernetesService.prototype) as KubernetesService;
-  (kube as unknown as { kc: k8s.KubeConfig }).kc = kc;
+  console.log = (...args: unknown[]) => console.error(...args);
+  const kube = new KubernetesService({} as never);
+  if (!kube.kc) throw new Error('no kubeconfig');
 
   const withoutCilium = !(await kube.isCiliumAvailable());
   const items: object[] = [
