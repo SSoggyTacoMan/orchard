@@ -36,6 +36,7 @@ const SETTING_KEYS = new Set([
 	'storageClass',
 	'certIssuer',
 	'appDomain',
+	'publicDeploymentDomain',
 	'wildcardDomains',
 	'wildcardTlsSourceNamespace',
 	'publicExposureIp',
@@ -45,7 +46,8 @@ const SETTING_KEYS = new Set([
 	'cnpgOperatorNamespace',
 	'backupProxyEndpoint',
 	'ciliumEnabled',
-	'extraDenyCidrs'
+	'extraDenyCidrs',
+	'tenantRuntimeClass'
 ]);
 
 const PREREQUISITES = [
@@ -81,10 +83,12 @@ export function seedClusters(): MockCluster[] {
 			lastSeenAt: ago(0.6),
 			settings: {
 				appDomain: 'fra.orchard.my',
+				publicDeploymentDomain: 'fra.orchard.app',
 				wildcardDomains: 'fra.orchard.my=wildcard-fra-tls',
 				ingressCname: 'lb.fra.orchard.my',
 				storageClass: 'hcloud-volumes',
-				backupProxyEndpoint: 'https://backups.orchard.my'
+				backupProxyEndpoint: 'https://backups.orchard.my',
+				tenantRuntimeClass: 'gvisor'
 			}
 		},
 		{

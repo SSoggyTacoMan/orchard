@@ -22,7 +22,9 @@ const group = (id: string) => SETTING_GROUPS.find((g) => g.id === id)!;
 test('settings round trip through the draft', () => {
 	const settings = {
 		ingressClass: 'traefik',
+		publicDeploymentDomain: 'fra.orchard.app',
 		publicHttpsPort: 8443,
+		tenantRuntimeClass: 'gvisor',
 		ciliumEnabled: false,
 		extraDenyCidrs: '203.0.113.0/24,198.51.100.0/24'
 	};
@@ -68,6 +70,15 @@ test('placeholders say what is inherited', () => {
 	assert.equal(settingPlaceholder(field('appDomain'), true), 'Inherits APP_DOMAIN');
 	assert.equal(settingPlaceholder(field('appDomain'), false), 'fra.orchard.my');
 	assert.equal(settingPlaceholder(field('ingressClass'), false), 'Inherits K8S_INGRESS_CLASS');
+	assert.equal(
+		settingPlaceholder(field('publicDeploymentDomain'), true),
+		'Inherits PUBLIC_DEPLOYMENT_DOMAIN'
+	);
+	assert.equal(settingPlaceholder(field('publicDeploymentDomain'), false), 'fra.orchard.app');
+	assert.equal(
+		settingPlaceholder(field('tenantRuntimeClass'), false),
+		'Inherits TENANT_RUNTIME_CLASS'
+	);
 });
 
 test('saving one group keeps the other groups at their saved values', () => {

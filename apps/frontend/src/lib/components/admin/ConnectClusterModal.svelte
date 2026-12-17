@@ -4,12 +4,7 @@
 	import KubeconfigField from './KubeconfigField.svelte';
 	import MessageLines from './MessageLines.svelte';
 	import { ClusterRequestError, connectCluster } from './clusters-api';
-	import {
-		memberChartInstall,
-		clusterIdError,
-		clusterIdFrom,
-		type ClusterView
-	} from './clusters';
+	import { memberChartInstall, clusterIdError, clusterIdFrom, type ClusterView } from './clusters';
 
 	let {
 		open = $bindable(false),

@@ -17,6 +17,7 @@ export interface ClusterSettings {
 	storageClass?: string;
 	certIssuer?: string;
 	appDomain?: string;
+	publicDeploymentDomain?: string;
 	wildcardDomains?: string;
 	wildcardTlsSourceNamespace?: string;
 	publicExposureIp?: string;
@@ -27,6 +28,7 @@ export interface ClusterSettings {
 	backupProxyEndpoint?: string;
 	ciliumEnabled?: boolean;
 	extraDenyCidrs?: string;
+	tenantRuntimeClass?: string;
 }
 
 export type ClusterSettingKey = keyof ClusterSettings;
@@ -96,6 +98,15 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				env: 'APP_DOMAIN',
 				local: true,
 				example: 'fra.orchard.my',
+				mono: true
+			},
+			{
+				key: 'publicDeploymentDomain',
+				label: 'Public deployment domain',
+				kind: 'text',
+				env: 'PUBLIC_DEPLOYMENT_DOMAIN',
+				local: true,
+				example: 'fra.orchard.app',
 				mono: true
 			},
 			{
@@ -203,6 +214,15 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				env: 'CILIUM_ENABLED',
 				local: false,
 				example: ''
+			},
+			{
+				key: 'tenantRuntimeClass',
+				label: 'Tenant runtime class',
+				kind: 'text',
+				env: 'TENANT_RUNTIME_CLASS',
+				local: false,
+				example: 'gvisor',
+				mono: true
 			},
 			{
 				key: 'extraDenyCidrs',
