@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.94.0](https://github.com/hackclub/orchard/compare/frontend/v1.93.1...frontend/v1.94.0) (2026-12-17)
+
+
+### Features
+
+* **frontend:** vercel settings in admin networking ([6f5d7fc](https://github.com/hackclub/orchard/commit/6f5d7fc57b436cf055e1719a2f024c2749c0c884))
+
+
+### Bug Fixes
+
+* **frontend:** drop the cloudflare limits note ([7a97fad](https://github.com/hackclub/orchard/commit/7a97fad183e0a974835f3038cf2ff68f92e8bc80))
+
 ## [1.93.1](https://github.com/hackclub/orchard/compare/frontend/v1.93.0...frontend/v1.93.1) (2026-12-17)
 
 

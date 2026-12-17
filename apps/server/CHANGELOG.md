@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.101.2](https://github.com/hackclub/orchard/compare/server/v2.101.1...server/v2.101.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **frontend:** drop the cloudflare limits note ([7a97fad](https://github.com/hackclub/orchard/commit/7a97fad183e0a974835f3038cf2ff68f92e8bc80))
+
 ## [2.101.1](https://github.com/hackclub/orchard/compare/server/v2.101.0...server/v2.101.1) (2026-12-17)
 
 
