@@ -48,7 +48,7 @@ export function nextClusterState(
   row: Pick<Cluster, 'id' | 'kubeSystemUid' | 'kubernetesVersion'>,
   outcome: ProbeOutcome
 ): NextClusterState {
-  if (!outcome.ok) {
+  if ('error' in outcome) {
     return {
       status: 'unreachable',
       statusMessage: outcome.error,

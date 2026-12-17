@@ -2,7 +2,14 @@ import { ConflictException, NotFoundException, ServiceUnavailableException } fro
 import type { Cluster, Prisma } from '@prisma/client';
 import { HOME_CLUSTER, type ClusterRegistryService } from '../kubernetes/cluster-registry.service';
 
-type ClusterReader = { cluster: Pick<Prisma.TransactionClient['cluster'], 'findFirst'> };
+type ClusterReader = {
+  cluster: {
+    findFirst(args: {
+      where: { isDefault: true };
+      select: { id: true };
+    }): Promise<{ id: string } | null>;
+  };
+};
 
 export async function defaultClusterIdFrom(db: ClusterReader): Promise<string> {
   const row = await db.cluster.findFirst({ where: { isDefault: true }, select: { id: true } });
