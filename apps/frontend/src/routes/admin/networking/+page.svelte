@@ -8,6 +8,7 @@
 	import PublicPortsSettings from '$lib/components/admin/PublicPortsSettings.svelte';
 	import AddressesCard from '$lib/components/admin/AddressesCard.svelte';
 	import EdgeCard from '$lib/components/admin/EdgeCard.svelte';
+	import VercelCard from '$lib/components/admin/VercelCard.svelte';
 	import {
 		fetchEdgeStatus,
 		setEdgeKillSwitch,
@@ -27,6 +28,9 @@
 	let edge = $state<EdgeStatus | null>(null);
 	let edgeError = $state<string | null>(null);
 	let switching = $state(false);
+	let edgeSection = $state<TunnelSection | null>(null);
+	let vercelDraft = $state<Record<string, string>>({});
+	let savingVercel = $state(false);
 
 	let loading = $state(true);
 	let refreshing = $state(false);
@@ -137,6 +141,47 @@
 		}
 	}
 
+	function seedVercel(next: TunnelSection) {
+		edgeSection = next;
+		vercelDraft = {
+			vercelToken: '',
+			vercelTeamId: next.values.vercelTeamId ?? ''
+		};
+	}
+
+	async function loadEdgeSection() {
+		const response = await apiFetch('/apiv1/admin/instance-config/edge');
+		if (response.ok) seedVercel(await response.json());
+	}
+
+	async function saveVercel() {
+		savingVercel = true;
+		try {
+			const response = await apiFetch('/apiv1/admin/instance-config/edge', {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					vercelToken: vercelDraft.vercelToken ?? '',
+					vercelTeamId: vercelDraft.vercelTeamId ?? ''
+				})
+			});
+			if (!response.ok) {
+				const body = await response.json().catch(() => ({}));
+				throw new Error(body?.message || "Couldn't save");
+			}
+			seedVercel(await response.json());
+			await loadEdge();
+			toasts.add({ title: 'Vercel saved', color: 'success' });
+		} catch (e) {
+			toasts.add({
+				title: e instanceof Error ? e.message : "Couldn't save",
+				color: 'error'
+			});
+		} finally {
+			savingVercel = false;
+		}
+	}
+
 	async function killSwitch(enabled: boolean) {
 		switching = true;
 		try {
@@ -156,7 +201,13 @@
 	}
 
 	onMount(async () => {
-		await Promise.allSettled([loadDns(), loadTunnel(), loadOverview(), loadEdge()]);
+		await Promise.allSettled([
+			loadDns(),
+			loadTunnel(),
+			loadOverview(),
+			loadEdge(),
+			loadEdgeSection()
+		]);
 		loading = false;
 	});
 </script>
@@ -174,3 +225,11 @@
 <TunnelCard state={tunnel} {section} bind:draft {saving} {routing} onSave={save} onRoute={route} />
 
 <EdgeCard status={edge} {loading} error={edgeError} {switching} onKillSwitch={killSwitch} />
+
+<VercelCard
+	section={edgeSection}
+	connected={!!edge?.vercel.connected}
+	bind:draft={vercelDraft}
+	saving={savingVercel}
+	onSave={saveVercel}
+/>

@@ -61,10 +61,10 @@
 	const FIELDS: Record<string, { label: string; hint: string }> = {
 		apiToken: {
 			label: 'API token',
-			hint: 'Needs Account / Cloudflare Tunnel / Edit, and Zone / DNS / Edit to create records'
+			hint: 'Scope it to your account and zone'
 		},
 		accountId: { label: 'Account ID', hint: 'On the right of any Cloudflare dashboard page' },
-		tunnelId: { label: 'Tunnel ID', hint: 'Zero Trust, Networks, Tunnels, then the tunnel' },
+		tunnelId: { label: 'Tunnel ID', hint: 'Only for Cloudflare Tunnel' },
 		zoneId: { label: 'Zone ID', hint: 'Optional. Without it, you create DNS records yourself' }
 	};
 
@@ -79,8 +79,8 @@
 {/snippet}
 
 <SectionCard
-	title="Cloudflare Tunnel"
-	description="Add an API token to see which hostnames reach this tunnel and add routes from here."
+	title="Cloudflare"
+	description="Used by Cloudflare Tunnel and edge protection."
 	actions={connected ? headerActions : undefined}
 >
 	<Stack gap="lg">
