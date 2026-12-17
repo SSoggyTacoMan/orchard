@@ -48,6 +48,21 @@ network policies, Cilium auth, the disk write-guard) are the one exception: the
   CronJob schedules, `shared_buffers`) carry an annotation recording what Orchard
   last wrote, so only a value that differs from it counts as an outside edit.
 
+## Multiple clusters
+
+One instance can run tenants on more than one Kubernetes cluster, hub and
+spoke. The home cluster (`home`) keeps the control plane: the server, its
+database and Redis, leases, builders, the registry, scans, metrics and log
+storage, and the backup proxy. Member clusters run tenant namespaces only, and
+the server reaches their API servers with a kubeconfig the `orchard-member`
+chart prints. An organization lives on one cluster (`Organization.clusterId`),
+and each environment records the cluster its namespace is on
+(`Environment.clusterId`). `ClusterRegistryService` resolves a namespace to its
+cluster's client, the engine runs one shard set per cluster, and nothing read
+from a member is trusted beyond the namespaces that cluster owns. Members ship
+metrics and logs to home through vmauth, which labels them with the member's
+id. The details are in the "Multiple clusters" section of `DEVELOPERS.md`.
+
 ## Splitting into services
 
 **Prerequisite — `packages/contracts`.** Before carving a module out, the

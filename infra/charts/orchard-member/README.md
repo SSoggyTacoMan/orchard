@@ -34,8 +34,8 @@ Install these yourself, the same as for the main chart:
 - cert-manager and a ClusterIssuer for tenant certificates. For wildcard app certificates, a DNS-01 issuer and the wildcard Secret.
 - An ingress controller, with its own load balancer or public address.
 - A default StorageClass, or the class you set in the cluster's settings in Orchard.
-- A CNI that enforces NetworkPolicy. On plain Flannel, turn on `networkPolicy.enforcer.enabled`.
-- Nodes that can pull from the home registry. Orchard does not add a pull secret to app pods, so give every node credentials for the registry host, and make sure the host resolves and is reachable from the nodes.
+- A CNI that enforces NetworkPolicy. Orchard detects Cilium, Calico, Antrea and the kube-router enforcer by name. On k3s and RKE2 it proves the built-in policy controller with an isolation self-test on the cluster instead. On plain Flannel, turn on `networkPolicy.enforcer.enabled`.
+- A registry project for this cluster in the home registry, and a robot account that can only pull from it. Orchard does not add a pull secret to app pods, so give every node the robot account as credentials for the registry host, and make sure the host resolves and is reachable from the nodes. Set the project as the cluster's registry project in Orchard.
 - If you use `tenantSandbox` or devices with a RuntimeClass, the runtime on every node.
 
 Network paths:
@@ -47,7 +47,7 @@ Network paths:
 
 ## Install
 
-1. In Orchard, go to **Instance admin** > **Clusters** and pick an id for the cluster, for example `fra`. If you ship metrics and logs, get the cluster's ingest token there too.
+1. Pick an id for the cluster, for example `fra`. If you ship metrics and logs, create an ingest token for it on the home cluster and list it under `metrics.memberIngest.clusters` in the home `orchard` chart. That chart's README describes the values.
 2. Install the chart into the namespace that Orchard runs in on the home cluster (`orchard` by default):
 
    ```bash
@@ -64,7 +64,10 @@ Network paths:
 
    Without metrics and logs, use `--set metrics.enabled=false --set logs.enabled=false` instead of the `home.*` values.
 
-3. Follow the commands that the chart prints to build a kubeconfig from the ServiceAccount token, and paste it in **Instance admin** > **Clusters**.
+3. Follow the commands that the chart prints to build a kubeconfig from the ServiceAccount token. Set `server` to an address the home server pods can reach, and paste the kubeconfig in **Instance admin** > **Clusters**.
+4. Set the cluster's settings in Orchard: at least the ingress class, certificate issuer, storage class, app domain and registry project. A member does not inherit the home cluster's domains, public address, backup endpoint, deny list or registry project.
+
+Orchard places no organization on the cluster until it passes the isolation gate: the admission policies and their bindings, a NetworkPolicy enforcer, the tenant secrets ClusterRole, the tenant RuntimeClass if one is configured, and a registry project.
 
 ## Values
 
@@ -85,7 +88,7 @@ Network paths:
 | `admissionPolicies.*` | as in the main chart | Same keys and meaning as the main chart. `serverUser` defaults to `system:serviceaccount:<namespace>:<identity.serviceAccount>`. `protectionProxyIPs` has no lookup here: empty skips the address pin. |
 | `databases.runtimeClassName` | `""` | RuntimeClass set on CloudNativePG and Tailscale pods at admission. |
 | `databases.clientNamespaces` | `[]` | Namespaces treated as untrusted by the metrics ingress policy. |
-| `tenantSandbox.enabled` / `runtimeClassName` | `false` / `gvisor` | Render the gVisor RuntimeClass. Turn it on when the home server sets `TENANT_RUNTIME_CLASS`, because tenant pods on every cluster ask for it. |
+| `tenantSandbox.enabled` / `runtimeClassName` | `false` / `gvisor` | Render the gVisor RuntimeClass. Turn it on when the home server sets `TENANT_RUNTIME_CLASS` or the cluster's tenant runtime class setting names it, because tenant pods on this cluster ask for it. |
 | `kata.enabled` / `runtimeClassName` / `handler` | `false` / `kata` / `kata` | Render a Kata RuntimeClass, for device classes that name it. |
 | `devices.classes` | `[]` | Copy from the home chart, for the admission parameter. |
 | `priorityClasses.enabled` | `true` | Render `orchard-platform` and use it for the agents. |
@@ -107,9 +110,11 @@ Network paths:
 
 ## Metrics and logs
 
-vmagent and Vector use the same scrape jobs, relabeling, log parsing and stream fields as the main chart, so the existing queries by namespace keep working on the home cluster. They send to the home ingest endpoint with this cluster's token. The endpoint checks the token and sets the `cluster` label itself, so a member cannot write series or log lines as another cluster. vmagent also sets `cluster: <clusterId>` as an external label.
+vmagent and Vector use the same scrape jobs, relabeling, log parsing and stream fields as the main chart, so the existing queries by namespace keep working on the home cluster. They send to the home ingest endpoint with this cluster's token. The endpoint checks the token and sets the `orchard_cluster` label to this cluster's id itself, replacing any value sent, so a member cannot write series or log lines as another cluster. Orchard filters every read by that label. vmagent also sets `cluster: <clusterId>` as an external label, but Orchard does not rely on it.
 
 The ingest token lives only in `metrics.namespace`. Tenant namespaces have no RBAC on this cluster, and `networkPolicy.platform` keeps their pods from connecting to the agents. Vector reads the token at start, so restart the DaemonSet after you rotate it.
+
+While the home endpoint is unreachable, vmagent buffers samples on disk, up to `metrics.vmagent.maxDiskUsage`.
 
 ## The access identity
 
@@ -123,10 +128,10 @@ The token Secret does not expire. To rotate it, delete the Secret and run `helm 
 
 ## Uninstall
 
-Delete the environments that live on the cluster and disconnect it in Orchard first. Then:
+First delete the environments and organizations on the cluster, and remove the cluster in **Instance admin** > **Clusters**. Orchard refuses to remove a cluster that still has either. Remove it from `metrics.memberIngest.clusters` on the home cluster. Then:
 
 ```bash
 helm uninstall orchard-member --namespace orchard
 ```
 
-Uninstalling deletes the token Secret, so Orchard loses access to the cluster at once.
+Uninstalling deletes the token Secret, so Orchard loses access to the cluster at once. Delete the cluster's robot account in the registry too.

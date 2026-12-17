@@ -44,6 +44,8 @@ Everything else:
 - `packages/graft-sdk`, `packages/graft-ui`: what grafts build against.
 - `packages/health`: shared health copy, kept in sync with the server by a test.
 - `infra/charts/orchard`: the Helm chart. Values reference in its `README.md`.
+- `infra/charts/orchard-member`: the chart for a member cluster (tenant side and Orchard's access
+  identity only).
 - `install/`: the one-command installer, published to `assets.orchard.my/install.sh`.
 - `docs/`: architecture and design notes.
 
@@ -53,8 +55,9 @@ Everything else:
   `PUBLIC_*` vars are in `apps/frontend/.env.example`.
 - Local deps come from `docker-compose.dev.yml` (Postgres 16 + Redis). Postgres and `JWT_SECRET` are
   required at boot; Redis and Kubernetes are optional and degrade.
-- Cluster-specific knobs (storage class, ingress class, registry, wildcard cert domains) are env
-  vars, not literals: keep it that way when touching k8s/build code.
+- Cluster-specific knobs (storage class, ingress class, registry project, wildcard cert domains) are
+  per-cluster settings read with `registry.setting(clusterId, key)`, with the env var as the home
+  default, never literals: keep it that way when touching k8s/build code.
 - App HTTP metrics come from the ingress controller through adapters in
   `apps/server/src/metrics/ingress/` (one file per controller, registered in `index.ts`). To support
   another controller: add `<name>.ts` implementing `IngressAdapter`, register it, add a scrape job in
@@ -110,6 +113,21 @@ the rules that are easy to break. Paths are under `apps/server/src`.
 - **Stable graft doors never change shape.** Add `name@N+1` beside the old door instead, and keep a
   removed door until its `removeIn` release. Grafts import `@orchardlabs/graft-sdk/server`, never
   `apps/server/src`.
+- **Tenant work resolves its cluster.** An org lives on one cluster (`Organization.clusterId`) and an
+  environment's namespace on the cluster stamped in `Environment.clusterId`. Tenant-namespace code gets its
+  client from `ClusterRegistryService` (`kcFor`, `require`, `clusterOf`), never `KubernetesService.kc`,
+  which is the home cluster only. Never fall back to home when a member has no client: that is
+  `unknown`. A cluster id never comes from tenant input.
+- **Member clusters are untrusted.** Anything read from a member maps only to rows whose environment is
+  on that cluster and whose namespace matches the object's. Engine resources go through
+  `bindResource` (`engine/cluster-binding.ts`); labels and annotations are hints to verify, never ids
+  to trust.
+- **Per-cluster everything.** Pruners and sweeps take the shard's `clusterId` and only touch rows on
+  that cluster (`ClusterScope`, `namespaceClusterSql`). Metrics and logs reads go through
+  `.in(scope)` from `StoreScopeService.forNamespace`, never an unscoped reader. A new cluster-specific
+  knob is a `ClusterSettings` key in `cluster-registry.service.ts`; decide whether members inherit the
+  env value or it goes in `CLUSTER_LOCAL_SETTINGS`. A new org creation path sets `clusterId` from
+  `defaultClusterIdFrom`.
 - **Secrets are encrypted and write-only.** A new secret column goes through
   `SecretCryptoService.encryptIfSecret`, and read APIs never return it.
 

@@ -478,5 +478,64 @@
       "apps/server/test/api-token-lineage.test.ts"
     ],
     "test_gaps": ["transfer then access: none"]
+  },
+  {
+    "id": "I13",
+    "title": "Cluster to cluster",
+    "invariant": "A member cluster, including its administrator, cannot read, change or remove anything Orchard holds for another cluster, and a tenant on one cluster cannot reach another cluster's control plane. A cluster that is down, mismatched or disabled is unknown and never falls back to another cluster's client.",
+    "mechanism_files": [
+      "apps/server/src/kubernetes/cluster-registry.service.ts",
+      "apps/server/src/clusters/cluster-placement.ts",
+      "apps/server/src/clusters/cluster-health.service.ts",
+      "apps/server/src/clusters/clusters.service.ts",
+      "apps/server/src/engine/cluster-binding.ts",
+      "apps/server/src/engine/clusters.ts",
+      "apps/server/src/engine/engine.service.ts",
+      "apps/server/src/engine/prisma-store.ts",
+      "apps/server/src/engine/guard/desired.ts",
+      "apps/server/src/kubernetes/k8s-namespace.service.ts",
+      "apps/server/src/kubernetes/kubernetes.service.ts",
+      "apps/server/src/apply/apply-executor.service.ts",
+      "apps/server/src/metrics/store-scope.ts",
+      "apps/server/src/docker/registry-project.ts",
+      "apps/server/src/doctor/isolation-prereqs.ts",
+      "apps/server/src/doctor/enforcement-proof.service.ts",
+      "apps/server/src/projects/namespace-delete-guard.ts",
+      "infra/charts/orchard-member/templates/identity.yaml",
+      "infra/charts/orchard/templates/metrics.yaml"
+    ],
+    "required_config": [
+      "SECRETS_ENCRYPTION_KEY",
+      "the orchard-member chart on each member",
+      "a registry project and a pull-only robot account per member",
+      "a separate ingest token per member in metrics.memberIngest.clusters"
+    ],
+    "not_guaranteed": [
+      "a member's administrator controls every tenant placed on that cluster",
+      "the server's identity on a member is broad",
+      "mirrored state of a down cluster is stale until it returns"
+    ],
+    "residual_risk": [
+      "a new code path using KubernetesService.kc for tenant work or reading a member object without bindResource",
+      "apply items for an unreachable cluster that still has a client fail after MAX_ATTEMPTS instead of waiting"
+    ],
+    "test_files": [
+      "apps/server/test/cluster-registry.test.ts",
+      "apps/server/test/clusters.test.ts",
+      "apps/server/test/engine-multicluster.test.ts",
+      "apps/server/test/engine-lease-gating.test.ts",
+      "apps/server/test/cluster-network-isolation.test.ts",
+      "apps/server/test/namespace-fail-closed.test.ts",
+      "apps/server/test/namespace-delete-guard.test.ts",
+      "apps/server/test/cluster-enforcement-proof.test.ts",
+      "apps/server/test/metrics-cluster-scope.test.ts",
+      "apps/server/test/jobs-cluster-scope.test.ts",
+      "apps/server/test/cnpg-multi-cluster.test.ts",
+      "apps/server/test/workload-cluster-routing.test.ts",
+      "apps/server/test/node-clusters.test.ts",
+      "apps/server/test/public-address.test.ts",
+      "apps/server/test/project-org-transfer.test.ts"
+    ],
+    "test_gaps": ["two live clusters end to end: none"]
   }
 ]
