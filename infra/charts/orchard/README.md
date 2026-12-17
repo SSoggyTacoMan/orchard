@@ -720,6 +720,14 @@ outside Orchard.
 | `metrics.kubeStateMetrics.resources` | requests `20m/64Mi`, limits `200m/256Mi` | Resource block. |
 | `metrics.nodeExporter.image` | `prom/node-exporter:v1.12.1` | node-exporter image. |
 | `metrics.nodeExporter.resources` | requests `20m/32Mi`, limits `200m/128Mi` | Resource block. |
+| `metrics.memberIngest.enabled` | `false` | Run vmauth as the ingest endpoint for member clusters. It accepts remote write at `/api/v1/write` and VictoriaLogs jsonline at `/insert/jsonline`, and stamps `orchard_cluster=<clusterId>` on everything a member's token writes, replacing any value the member sent. Needs `metrics.enabled`. |
+| `metrics.memberIngest.clusters` | `[]` | One `{ clusterId, tokenSecretRef: { name, key } }` per member cluster. The Secret is in `metrics.namespace` and holds that member's token, the value the member chart gets as `home.ingestToken`. Ids follow the cluster id rules and cannot be `home`. |
+| `metrics.memberIngest.ingress.host` | `""` | Public hostname of the ingest endpoint. Required when enabled. Members use `https://<host>/api/v1/write` and `https://<host>`. |
+| `metrics.memberIngest.ingress.entryPoints` | `[websecure]` | Traefik entry points for the IngressRoute. |
+| `metrics.memberIngest.ingress.tls.secretName` | `""` | TLS Secret in `metrics.namespace`. |
+| `metrics.memberIngest.ingress.tls.issuerRef` | `{}` | Set to have the chart issue the certificate for `host`. |
+| `metrics.memberIngest.ingress.middlewares` | `[]` | Extra Traefik middlewares on the route. |
+| `metrics.memberIngest.image` | `victoriametrics/vmauth:v1.156.0` | vmauth image. Keep it on the VictoriaMetrics version. |
 
 This stack is the largest idle cost in the chart. On a small cluster, trim it instead of turning it off: the installer gives a box under 8G of RAM VictoriaMetrics requests `50m/96Mi` limits `1/384Mi`, vmagent `20m/64Mi`/`500m/256Mi`, kube-state-metrics `10m/32Mi`/`200m/128Mi` and node-exporter `10m/16Mi`/`200m/64Mi`, with 7 days of retention. `metrics.enabled: false` empties the deployment metrics graphs and usage pages and leaves everything else working.
 

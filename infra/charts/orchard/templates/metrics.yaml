@@ -1,3 +1,18 @@
+{{- define "orchard.vmauthConfig" -}}
+{{- $ns := .Values.metrics.namespace -}}
+users:
+{{- range $i, $c := .Values.metrics.memberIngest.clusters }}
+  - name: {{ printf "member-%s" $c.clusterId | quote }}
+    bearer_token: {{ printf "%%{ORCHARD_MEMBER_TOKEN_%d}" $i | quote }}
+    url_map:
+      - src_paths: ["/api/v1/write"]
+        url_prefix: {{ printf "http://victoriametrics.%s.svc.cluster.local:8428/?extra_label=orchard_cluster=%s" $ns $c.clusterId | quote }}
+      {{- if $.Values.logs.enabled }}
+      - src_paths: ["/insert/jsonline"]
+        url_prefix: {{ printf "http://victorialogs.%s.svc.cluster.local:9428/?_stream_fields=namespace,app,kind,ingress_service,orchard_cluster&_msg_field=message&_time_field=timestamp&extra_fields=orchard_cluster=%s" $ns $c.clusterId | quote }}
+      {{- end }}
+{{- end }}
+{{- end }}
 {{- if .Values.metrics.enabled }}
 {{- $ns := .Values.metrics.namespace -}}
 apiVersion: v1
@@ -611,4 +626,157 @@ spec:
             defaultMode: 0444
             items:
               - { key: password, path: password }
+{{- $ingest := .Values.metrics.memberIngest | default dict }}
+{{- if $ingest.enabled }}
+{{- $host := required "metrics.memberIngest.ingress.host is required with metrics.memberIngest.enabled" (($ingest.ingress | default dict).host) }}
+{{- $clusters := $ingest.clusters | default list }}
+{{- if not $clusters }}{{- fail "metrics.memberIngest.clusters needs at least one member cluster" }}{{- end }}
+{{- $seen := dict }}
+{{- range $clusters }}
+{{- if not (regexMatch "^[a-z]([a-z0-9-]{0,22}[a-z0-9])?$" (toString .clusterId)) }}{{- fail (printf "metrics.memberIngest.clusters: %q is not a cluster id" (toString .clusterId)) }}{{- end }}
+{{- if eq .clusterId "home" }}{{- fail "metrics.memberIngest.clusters: home is the home cluster, not a member" }}{{- end }}
+{{- if hasKey $seen .clusterId }}{{- fail (printf "metrics.memberIngest.clusters: %s is listed twice" .clusterId) }}{{- end }}
+{{- $_ := set $seen .clusterId true }}
+{{- if not (and .tokenSecretRef .tokenSecretRef.name .tokenSecretRef.key) }}{{- fail (printf "metrics.memberIngest.clusters: %s needs tokenSecretRef.name and tokenSecretRef.key" .clusterId) }}{{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vmauth-config
+  namespace: {{ $ns }}
+  labels:
+    app: vmauth
+data:
+  auth.yml: |
+    {{- include "orchard.vmauthConfig" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vmauth
+  namespace: {{ $ns }}
+  labels:
+    app: vmauth
+spec:
+  type: ClusterIP
+  ports:
+    - { name: http, port: 8427, targetPort: 8427, protocol: TCP }
+  selector:
+    app: vmauth
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vmauth
+  namespace: {{ $ns }}
+  labels:
+    app: vmauth
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vmauth
+  template:
+    metadata:
+      labels:
+        app: vmauth
+      annotations:
+        checksum/config: {{ include "orchard.vmauthConfig" . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "orchard.priorityClass" $ | nindent 6 }}
+      containers:
+        - name: vmauth
+          image: {{ $ingest.image }}
+          args:
+            - "-auth.config=/config/auth.yml"
+            - "-httpListenAddr=:8427"
+            - "-httpInternalListenAddr=:8426"
+            - "-loggerLevel=INFO"
+          env:
+            {{- range $i, $c := $clusters }}
+            - name: {{ printf "ORCHARD_MEMBER_TOKEN_%d" $i }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $c.tokenSecretRef.name }}
+                  key: {{ $c.tokenSecretRef.key }}
+            {{- end }}
+          ports:
+            - { name: http, containerPort: 8427 }
+            - { name: internal, containerPort: 8426 }
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+          readinessProbe:
+            httpGet: { path: /health, port: internal }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: internal }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            {{- toYaml $ingest.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+      volumes:
+        - name: config
+          configMap: { name: vmauth-config }
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: vmauth
+  namespace: {{ $ns }}
+  labels:
+    app: vmauth
+spec:
+  entryPoints:
+    {{- toYaml ($ingest.ingress.entryPoints | default (list "websecure")) | nindent 4 }}
+  routes:
+    - kind: Rule
+      match: Host(`{{ $host }}`) && {{ if .Values.logs.enabled }}(Path(`/api/v1/write`) || Path(`/insert/jsonline`)){{ else }}Path(`/api/v1/write`){{ end }}
+      services:
+        - name: vmauth
+          port: 8427
+      {{- with $ingest.ingress.middlewares }}
+      middlewares:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- $tls := $ingest.ingress.tls | default dict }}
+  {{- if $tls.enabled }}
+  {{- $issuer := $tls.issuerRef | default dict }}
+  tls:
+    {{- if $tls.secretName }}
+    secretName: {{ $tls.secretName }}
+    {{- else if $issuer.name }}
+    secretName: vmauth-tls
+    {{- end }}
+  {{- end }}
+{{- $tls := $ingest.ingress.tls | default dict }}
+{{- $issuer := $tls.issuerRef | default dict }}
+{{- if and $tls.enabled (not $tls.secretName) $issuer.name }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: vmauth-tls
+  namespace: {{ $ns }}
+  labels:
+    app: vmauth
+spec:
+  secretName: vmauth-tls
+  issuerRef:
+    name: {{ $issuer.name }}
+    kind: {{ $issuer.kind | default "ClusterIssuer" }}
+  commonName: {{ $host | quote }}
+  dnsNames:
+    - {{ $host | quote }}
+{{- end }}
+{{- end }}
 {{- end }}
