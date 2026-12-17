@@ -60,6 +60,8 @@ export interface SelfTestStartOptions {
 
 const POLICYLESS_ATTEMPTS = 3;
 
+const CONTROL_ATTEMPTS = 3;
+
 export interface SelfTestRun {
   id: string;
   status: SelfTestStatus;
@@ -381,6 +383,8 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
 
     run.phase = 'probing';
     const targets = enforcementTargets(listenerA.ip, listenerB.ip);
+    const same = targets.filter((t) => t.id === SAME_NAMESPACE_ID);
+    const cross = targets.filter((t) => t.id === CROSS_TENANT_ID);
     const insideB: ProbeTarget = {
       id: INSIDE_OTHER_ID,
       group: 'control',
@@ -390,38 +394,103 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
       port: LISTENER_PORT,
       expect: 'open'
     };
-    await cluster.createPod(nsA, {
-      name: 'probe',
-      role: 'probe',
-      env: { PROBE_TARGETS: probeInput(targets) }
-    });
-    await cluster.createPod(nsB, {
-      name: 'probe',
-      role: 'probe',
-      env: { PROBE_TARGETS: probeInput([insideB]) }
-    });
-    const [probeA, probeB] = await Promise.all([
-      this.waitFor(cluster, nsA, 'probe', 'finished', this.timeouts.probeMs),
-      this.waitFor(cluster, nsB, 'probe', 'finished', this.timeouts.probeMs)
+    const deadline = Date.now() + this.timeouts.probeMs;
+    const probeOnce = async (
+      namespace: string,
+      name: string,
+      list: ProbeTarget[],
+      id: string,
+      label: string,
+      problemLabel: string
+    ): Promise<{ outcome: Outcome; problem: string | null }> => {
+      await cluster.createPod(namespace, {
+        name,
+        role: 'probe',
+        env: { PROBE_TARGETS: probeInput(list) }
+      });
+      const state = await this.waitFor(
+        cluster,
+        namespace,
+        name,
+        'finished',
+        Math.max(deadline - Date.now(), this.timeouts.pollMs)
+      );
+      run.notes.push(...this.podNotes(label, state));
+      const log = await this.readLog(cluster, namespace, state, run, name);
+      return {
+        outcome: (log === null ? null : parseProbeLog(log))?.outcomes.get(id) ?? 'missing',
+        problem: probeProblem(problemLabel, state, log)
+      };
+    };
+    const control = async (
+      namespace: string,
+      list: ProbeTarget[],
+      id: string,
+      prefix: string,
+      label: string,
+      problemLabel: string
+    ): Promise<{ outcome: Outcome; problem: string | null }> => {
+      let last: { outcome: Outcome; problem: string | null } = {
+        outcome: 'missing',
+        problem: null
+      };
+      for (let attempt = 1; attempt <= CONTROL_ATTEMPTS; attempt += 1) {
+        if (attempt > 1) {
+          if (deadline - Date.now() <= 0) break;
+          await sleep(this.timeouts.pollMs);
+        }
+        last = await probeOnce(
+          namespace,
+          `${prefix}-${attempt}`,
+          list,
+          id,
+          `${label} (attempt ${attempt})`,
+          problemLabel
+        );
+        if (last.outcome === 'open') return { outcome: 'open', problem: null };
+      }
+      return last;
+    };
+    const [controlA, controlB] = await Promise.all([
+      control(nsA, same, SAME_NAMESPACE_ID, 'probe-same', 'probe (namespace A)', 'probe'),
+      control(
+        nsB,
+        [insideB],
+        INSIDE_OTHER_ID,
+        'probe-inside',
+        'probe (namespace B)',
+        'second probe'
+      )
     ]);
-    run.notes.push(...this.podNotes('probe (namespace A)', probeA));
-    run.notes.push(...this.podNotes('probe (namespace B)', probeB));
-    const logA = await this.readLog(cluster, nsA, probeA, run);
-    const logB = await this.readLog(cluster, nsB, probeB, run);
-    const parsedA = logA === null ? null : parseProbeLog(logA);
-    const parsedB = logB === null ? null : parseProbeLog(logB);
-    const extra = new Map<string, Outcome>();
-    const fromB = parsedB?.outcomes.get(INSIDE_OTHER_ID);
-    if (fromB) extra.set(INSIDE_OTHER_ID, fromB);
-    run.targets = resolveTargets([...targets, insideB], parsedA, extra);
-    const outcome = (id: string): Outcome =>
-      run.targets.find((t) => t.id === id)?.outcome ?? 'missing';
+    let crossTenant: { outcome: Outcome; problem: string | null } = {
+      outcome: 'missing',
+      problem: null
+    };
+    if (controlA.outcome === 'open' && controlB.outcome === 'open') {
+      crossTenant = await probeOnce(
+        nsA,
+        'probe-cross',
+        cross,
+        CROSS_TENANT_ID,
+        'probe across namespaces',
+        'cross-namespace probe'
+      );
+    }
+    run.targets = resolveTargets(
+      [...same, ...cross, insideB],
+      null,
+      new Map<string, Outcome>([
+        [SAME_NAMESPACE_ID, controlA.outcome],
+        [INSIDE_OTHER_ID, controlB.outcome],
+        [CROSS_TENANT_ID, crossTenant.outcome]
+      ])
+    );
     const evidence = {
       shape,
-      sameNamespace: outcome(SAME_NAMESPACE_ID),
-      insideOther: outcome(INSIDE_OTHER_ID),
-      crossTenant: outcome(CROSS_TENANT_ID),
-      problem: probeProblem('probe', probeA, logA) ?? probeProblem('second probe', probeB, logB)
+      sameNamespace: controlA.outcome,
+      insideOther: controlB.outcome,
+      crossTenant: crossTenant.outcome,
+      problem: controlA.problem ?? controlB.problem ?? crossTenant.problem
     };
     if (!needsPolicylessControl(evidence)) {
       conclude(evidence);
@@ -431,10 +500,10 @@ export class SelfTestService implements OnModuleInit, OnModuleDestroy {
     run.phase = 'probing without the policy';
     await cluster.removeDenyPolicy(nsB);
     const open = withoutPolicyTarget(listenerB.ip);
-    const deadline = Date.now() + this.timeouts.probeMs;
+    const policylessDeadline = Date.now() + this.timeouts.probeMs;
     let withoutPolicy: Outcome = 'missing';
     for (let attempt = 1; attempt <= POLICYLESS_ATTEMPTS && open.length > 0; attempt += 1) {
-      const remaining = deadline - Date.now();
+      const remaining = policylessDeadline - Date.now();
       if (remaining <= 0) break;
       if (attempt > 1) await sleep(this.timeouts.pollMs);
       const name = `probe-open-${attempt}`;

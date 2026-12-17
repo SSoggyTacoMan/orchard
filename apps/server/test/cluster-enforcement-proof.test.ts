@@ -54,6 +54,7 @@ interface FakeNetwork {
   crossTenant?: Outcome;
   withoutPolicy?: Outcome;
   insideOther?: Outcome;
+  insideOtherAfter?: number;
   listenerIp?: string | null;
   listenerDetail?: string;
   probePhase?: string;
@@ -65,6 +66,7 @@ function fakeCluster(net: FakeNetwork = {}) {
   const denied = new Set<string>();
   const pods: Record<string, SelfTestPodInput> = {};
   const removed: string[] = [];
+  let insideCalls = 0;
   const listenerIp = (ns: string) =>
     net.listenerIp === undefined ? `10.42.${ns.endsWith('-a') ? 1 : 2}.5` : net.listenerIp;
   const cluster: SelfTestCluster = {
@@ -97,7 +99,13 @@ function fakeCluster(net: FakeNetwork = {}) {
             const [id] = line.split(' ');
             let outcome: Outcome = 'timeout';
             if (id === 't0') outcome = 'open';
-            if (id === 't900') outcome = net.insideOther ?? 'open';
+            if (id === 't900') {
+              insideCalls += 1;
+              outcome =
+                net.insideOtherAfter !== undefined && insideCalls > net.insideOtherAfter
+                  ? 'open'
+                  : (net.insideOther ?? 'open');
+            }
             if (id === 't1') outcome = net.crossTenant ?? 'timeout';
             if (id === 't2') {
               outcome = denied.has(b)
@@ -632,4 +640,18 @@ test('the member doctor CNI check uses the cached self-test result', () => {
   });
   assert.equal(unsure.status, 'unknown');
   assert.match(unsure.evidence, /image pull failed/);
+});
+
+test('a listener that comes up late is retried, and the cross probe only runs after both controls answer', async () => {
+  const { run, fake } = await enforcementRun({ insideOther: 'refused', insideOtherAfter: 1 });
+  assert.equal(run.enforcement?.status, 'pass');
+  const names = Object.keys(fake.pods);
+  assert.ok(names.some((k) => k.endsWith('-b/probe-inside-2')));
+  assert.ok(names.some((k) => k.endsWith('-a/probe-cross')));
+});
+
+test('a control that never answers stops the run before any cross-namespace probe', async () => {
+  const { run, fake } = await enforcementRun({ insideOther: 'refused' });
+  assert.equal(run.enforcement?.status, 'inconclusive');
+  assert.ok(!Object.keys(fake.pods).some((k) => k.endsWith('/probe-cross')));
 });
