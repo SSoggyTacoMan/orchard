@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IngressService } from '../src/projects/ingress.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 
 const dns = require('dns') as typeof import('dns');
 
@@ -8,6 +9,8 @@ function service(cname: string) {
   const svc = Object.create(IngressService.prototype) as IngressService;
   (svc as any).instanceConfig = { value: () => cname };
   (svc as any).access = { domainProofStatus: async () => null };
+  (svc as any).registry = fakeClusterRegistry(null);
+  (svc as any).prisma = { project: { findUnique: async () => ({ organizationId: 'org-1' }) } };
   return svc;
 }
 

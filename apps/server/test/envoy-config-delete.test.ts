@@ -1,13 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { K8sNetworkService } from '../src/kubernetes/k8s-network.service';
+import { fakeClusterRegistryFor } from './support/cluster-registry-fake';
 
 function service(statusCode: number | null, cilium: boolean) {
   const svc = Object.create(K8sNetworkService.prototype) as any;
+  svc.registry = fakeClusterRegistryFor(svc);
   const deleted: string[] = [];
   svc.kubernetes = {
     ensureKubeConfig: () => {},
     isCiliumAvailable: async () => cilium,
+    isCiliumAvailableFor: async () => cilium,
     kc: {
       makeApiClient: () => ({
         deleteNamespacedCustomObject: async (

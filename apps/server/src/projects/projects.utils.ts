@@ -47,8 +47,20 @@ export function setWildcardOverride(domains: string | null, appDomain: string | 
   cache = null;
 }
 
-function parseWildcardDomains(): { suffix: string; secret: string | null }[] {
-  const explicit = (process.env.PLATFORM_WILDCARD_DOMAINS || storedWildcards || '')
+export type WildcardDomain = { suffix: string; secret: string | null };
+
+function parseWildcardDomains(): WildcardDomain[] {
+  return wildcardDomainsFrom(
+    process.env.PLATFORM_WILDCARD_DOMAINS || storedWildcards,
+    process.env.APP_DOMAIN || storedAppDomain
+  );
+}
+
+export function wildcardDomainsFrom(
+  wildcards: string | null | undefined,
+  appDomainRaw: string | null | undefined
+): WildcardDomain[] {
+  const explicit = (wildcards || '')
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean)
@@ -61,7 +73,7 @@ function parseWildcardDomains(): { suffix: string; secret: string | null }[] {
 
   if (explicit.length) return explicit;
 
-  const appDomain = (process.env.APP_DOMAIN || storedAppDomain || '')
+  const appDomain = (appDomainRaw || '')
     .trim()
     .replace(/^\.+|\.+$/g, '');
   if (!appDomain) return [];
@@ -69,13 +81,31 @@ function parseWildcardDomains(): { suffix: string; secret: string | null }[] {
   return [{ suffix: `.${appDomain}`, secret: null }];
 }
 
-export function platformWildcardDomains(): { suffix: string; secret: string | null }[] {
+export function platformWildcardDomains(): WildcardDomain[] {
   if (!cache) cache = parseWildcardDomains();
   return cache;
 }
 
-export function isPlatformGeneratedHost(host: string): boolean {
-  return platformWildcardDomains().some((w) => host.endsWith(w.suffix));
+export interface ClusterSettingReader {
+  setting(clusterId: string, key: 'wildcardDomains' | 'appDomain'): string | undefined;
+}
+
+export function clusterWildcardDomains(
+  registry: ClusterSettingReader | null | undefined,
+  clusterId: string
+): WildcardDomain[] {
+  if (!registry || clusterId === 'home') return platformWildcardDomains();
+  return wildcardDomainsFrom(
+    registry.setting(clusterId, 'wildcardDomains'),
+    registry.setting(clusterId, 'appDomain')
+  );
+}
+
+export function isPlatformGeneratedHost(
+  host: string,
+  wildcards: WildcardDomain[] = platformWildcardDomains()
+): boolean {
+  return wildcards.some((w) => host.endsWith(w.suffix));
 }
 
 export function formatSlug(value: string): string {
@@ -191,16 +221,41 @@ export function ingressTlsEnabled(ing: IngressRouting): boolean {
   return true;
 }
 
+export interface PublicPorts {
+  http?: string | null;
+  https?: string | null;
+}
+
+let publicPortsResolver: ((namespace: string) => PublicPorts | undefined) | null = null;
+
+export function setPublicPortsResolver(
+  resolver: ((namespace: string) => PublicPorts | undefined) | null
+): void {
+  publicPortsResolver = resolver;
+}
+
 // The URL a person can paste, which is not derivable from the hostname alone:
 // a self-hosted install may serve on ports other than 80 and 443, and only the
 // server knows which. Clients that build their own `https://${host}` are wrong
 // on those instances, so the API hands them a URL instead.
-export function ingressPublicUrl(ing: IngressRouting): string {
+export function ingressPublicUrl(
+  ing: IngressRouting & { namespace?: string | null },
+  ports?: PublicPorts
+): string {
   if (!ing.host) return '';
   const [name, ...rest] = ing.host.split('/');
   if (!name) return '';
   const tls = ingressTlsEnabled(ing);
-  const configured = (tls ? process.env.PUBLIC_HTTPS_PORT : process.env.PUBLIC_HTTP_PORT) || '';
+  const resolved =
+    ports ?? (ing.namespace && publicPortsResolver ? publicPortsResolver(ing.namespace) : undefined);
+  const configured =
+    (resolved
+      ? tls
+        ? resolved.https
+        : resolved.http
+      : tls
+        ? process.env.PUBLIC_HTTPS_PORT
+        : process.env.PUBLIC_HTTP_PORT) || '';
   const standard = tls ? '443' : '80';
   const port = configured && configured !== standard ? `:${configured}` : '';
   const embedded = rest.length > 0 ? `/${rest.join('/')}` : '';
@@ -209,6 +264,7 @@ export function ingressPublicUrl(ing: IngressRouting): string {
 
 export function scrubIngress<
   T extends IngressRouting & {
+    namespace?: string | null;
     protectionPasswordHash?: string | null;
     protectionBypassSecret?: string | null;
   }
@@ -299,11 +355,11 @@ export const OWN_CERT_PREFIX = 'leaf-cert-';
 export function desiredWildcardTls(
   host: string,
   currentSecret: string | null,
-  newIssuer: string
+  newIssuer: string,
+  wildcards: WildcardDomain[] = platformWildcardDomains()
 ): { secretName: string | null; clusterIssuer: string | null } | null {
   if (!currentSecret) return null;
 
-  const wildcards = platformWildcardDomains();
   const desired = wildcards.find((w) => host.endsWith(w.suffix))?.secret ?? null;
 
   if (desired === currentSecret) return null;

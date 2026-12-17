@@ -1,6 +1,6 @@
-import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
-import { KubernetesService } from '../kubernetes/kubernetes.service';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
 
 export interface ApplyItemInput {
   dedupeKey: string;
@@ -8,6 +8,7 @@ export interface ApplyItemInput {
   manifest: unknown;
   deploymentId: string | null;
   subjectId?: string | null;
+  clusterId?: string | null;
 }
 
 export type ApplyHandler = (item: ApplyItemInput) => Promise<void>;
@@ -15,6 +16,7 @@ export type ApplyHandler = (item: ApplyItemInput) => Promise<void>;
 export interface ApplyResult {
   ok: boolean;
   terminal?: boolean;
+  unavailable?: boolean;
   error?: string;
 }
 
@@ -24,15 +26,24 @@ export class ApplyExecutorService {
 
   private readonly handlers = new Map<string, ApplyHandler>();
 
-  constructor(private readonly kubernetes: KubernetesService) {}
+  constructor(private readonly registry: ClusterRegistryService) {}
 
   registerHandler(opType: string, handler: ApplyHandler): void {
     this.handlers.set(opType, handler);
   }
 
-  async ssaApply(manifest: k8s.KubernetesObject): Promise<k8s.KubernetesObject> {
-    this.kubernetes.ensureKubeConfig();
-    const api = k8s.KubernetesObjectApi.makeApiClient(this.kubernetes.kc!);
+  async clusterFor(manifest: unknown, clusterId?: string | null): Promise<string> {
+    if (clusterId) return clusterId;
+    const namespace = (manifest as k8s.KubernetesObject | null)?.metadata?.namespace;
+    return this.registry.clusterOf(namespace);
+  }
+
+  async ssaApply(
+    manifest: k8s.KubernetesObject,
+    clusterId?: string | null
+  ): Promise<k8s.KubernetesObject> {
+    const kc = this.registry.require(await this.clusterFor(manifest, clusterId));
+    const api = k8s.KubernetesObjectApi.makeApiClient(kc);
     const res = await api.patch(manifest, undefined, undefined, 'orchard', true, {
       headers: { 'content-type': k8s.PatchUtils.PATCH_FORMAT_APPLY_YAML }
     });
@@ -40,9 +51,16 @@ export class ApplyExecutorService {
   }
 
   async execute(item: ApplyItemInput): Promise<ApplyResult> {
+    let clusterId: string | null = null;
     try {
+      clusterId = await this.clusterFor(item.manifest, item.clusterId);
+      if (!this.registry.kc(clusterId)) {
+        const error = `cluster ${this.registry.name(clusterId)} is not connected`;
+        this.logger.warn(`apply ${item.dedupeKey} waiting: ${error}`);
+        return { ok: false, unavailable: true, error };
+      }
       if (item.opType === 'ssa') {
-        await this.ssaApply(item.manifest as k8s.KubernetesObject);
+        await this.ssaApply(item.manifest as k8s.KubernetesObject, clusterId);
         return { ok: true };
       }
       const handler = this.handlers.get(item.opType);
@@ -67,7 +85,15 @@ export class ApplyExecutorService {
         String(error);
       const terminal = code === 400 || code === 422;
       this.logger.warn(`apply ${item.dedupeKey} failed (${code ?? 'n/a'}): ${message}`);
-      return { ok: false, terminal, error: message };
+      return {
+        ok: false,
+        terminal,
+        unavailable:
+          error instanceof ServiceUnavailableException &&
+          clusterId !== null &&
+          !this.registry.kc(clusterId),
+        error: message
+      };
     }
   }
 }

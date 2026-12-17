@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { K8sNetworkService } from '../src/kubernetes/k8s-network.service';
+import { fakeClusterRegistryFor } from './support/cluster-registry-fake';
 
 // The service is exercised directly with a stubbed kube client: the mapping
 // from cert-manager conditions to a state is the whole point of the method, and
 // it is what decides whether the UI tells someone their certificate failed.
 function serviceWith(items: any[] | Error) {
   const svc = Object.create(K8sNetworkService.prototype) as any;
+  svc.registry = fakeClusterRegistryFor(svc);
   svc.logger = { warn() {} };
   svc.kubernetes = {
     kc: {

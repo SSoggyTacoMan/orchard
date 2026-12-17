@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as k8s from '@kubernetes/client-node';
 import { K8sNetworkService } from '../src/kubernetes/k8s-network.service';
+import { fakeClusterRegistryFor } from './support/cluster-registry-fake';
 
 // enableProtectionProxy decides whether a domain is behind the auth wall.
 // Swallowing failures would let a domain be recorded as protected while the
@@ -47,6 +48,7 @@ function buildService(opts: {
   rows?: any[];
 }) {
   const svc = Object.create(K8sNetworkService.prototype) as any;
+  svc.registry = fakeClusterRegistryFor(svc);
   svc.logger = { error() {}, warn() {}, log() {} };
   svc.prisma = { ingress: { findMany: async () => opts.rows ?? [], update: async () => ({}) } };
   // kc is a prototype getter that reads through to KubernetesService, so the
@@ -178,6 +180,7 @@ const PROXIED_INGRESS = {
 
 function buildRestoreService(opts: { rows: any[]; proxyServiceExists: boolean }) {
   const svc = Object.create(K8sNetworkService.prototype) as any;
+  svc.registry = fakeClusterRegistryFor(svc);
   const writes: any[] = [];
   svc.logger = { error() {}, warn() {}, log() {} };
   svc.prisma = { ingress: { findMany: async () => opts.rows } };
@@ -222,7 +225,7 @@ test('restore leaves a PROTECTED domain behind the proxy', async () => {
     rows: [{ ...unprotectedRow, protectionMode: 'orchard' }],
     proxyServiceExists: false
   });
-  await svc.restoreOrphanedProtectionBackends(new Set<string>());
+  await svc.restoreOrphanedProtectionBackends('home', new Set<string>());
   assert.equal(writes.length, 0, 'a protected ingress must never be repointed at the app');
 });
 
@@ -231,7 +234,7 @@ test('restore leaves a redirect domain behind the proxy', async () => {
     rows: [{ ...unprotectedRow, redirectTarget: 'https://example.com' }],
     proxyServiceExists: false
   });
-  await svc.restoreOrphanedProtectionBackends(new Set<string>());
+  await svc.restoreOrphanedProtectionBackends('home', new Set<string>());
   assert.equal(writes.length, 0);
 });
 
@@ -239,13 +242,13 @@ test('restore leaves a domain alone when no DB row explains it', async () => {
   // A deleted row must not be read as "unprotected". This is what makes
   // cascading ingress deletes safe.
   const { svc, writes } = buildRestoreService({ rows: [], proxyServiceExists: false });
-  await svc.restoreOrphanedProtectionBackends(new Set<string>());
+  await svc.restoreOrphanedProtectionBackends('home', new Set<string>());
   assert.equal(writes.length, 0, 'a missing row must not strip the auth wall');
 });
 
 test('restore leaves a domain alone while the proxy service still exists', async () => {
   const { svc, writes } = buildRestoreService({ rows: [unprotectedRow], proxyServiceExists: true });
-  await svc.restoreOrphanedProtectionBackends(new Set<string>());
+  await svc.restoreOrphanedProtectionBackends('home', new Set<string>());
   assert.equal(writes.length, 0);
 });
 
@@ -254,7 +257,7 @@ test('restore skips anything still in the protected set', async () => {
     rows: [unprotectedRow],
     proxyServiceExists: false
   });
-  await svc.restoreOrphanedProtectionBackends(new Set(['ns/app-ing']));
+  await svc.restoreOrphanedProtectionBackends('home', new Set(['ns/app-ing']));
   assert.equal(writes.length, 0);
 });
 
@@ -263,7 +266,7 @@ test('restore does repoint a genuinely unprotected, orphaned ingress', async () 
     rows: [unprotectedRow],
     proxyServiceExists: false
   });
-  await svc.restoreOrphanedProtectionBackends(new Set<string>());
+  await svc.restoreOrphanedProtectionBackends('home', new Set<string>());
   assert.equal(writes.length, 1);
   assert.equal(writes[0].spec.rules[0].http.paths[0].backend.service.name, 'app');
 });
@@ -271,6 +274,7 @@ test('restore does repoint a genuinely unprotected, orphaned ingress', async () 
 function teardownHarness(count: () => Promise<number>) {
   const deleted: string[] = [];
   const svc = Object.create(K8sNetworkService.prototype) as any;
+  svc.registry = fakeClusterRegistryFor(svc);
   svc.logger = { error() {}, warn() {}, log() {} };
   svc.prisma = { ingress: { count, findMany: async () => [] } };
   svc.kubernetes = {

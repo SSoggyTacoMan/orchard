@@ -8,6 +8,7 @@ import {
   tenantQuotaHard
 } from '../src/kubernetes/tenant-quota';
 import { K8sNamespaceService } from '../src/kubernetes/k8s-namespace.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 
 const floor = tenantQuotaFloor({});
 
@@ -71,7 +72,8 @@ function namespaceServiceCalls() {
   const service = new K8sNamespaceService(
     {} as any,
     { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined } as any,
-    {} as any
+    {} as any,
+    fakeClusterRegistry({ makeApiClient: () => api })
   );
   return { service, calls };
 }

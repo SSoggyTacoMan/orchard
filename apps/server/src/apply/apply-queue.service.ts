@@ -3,6 +3,7 @@ import { hostname } from 'os';
 import { PrismaService } from '../prisma/prisma.service';
 import { ApplyExecutorService } from './apply-executor.service';
 import { LeaseService } from '../coordination/lease.service';
+import { HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 
 const TICK_MS = 2_000;
 const RECLAIM_MS = 30_000;
@@ -21,6 +22,7 @@ interface ClaimedItem {
   attempts: number;
   deploymentId: string | null;
   subjectId: string | null;
+  clusterId: string | null;
 }
 
 export interface EnqueueInput {
@@ -30,6 +32,12 @@ export interface EnqueueInput {
   deploymentId?: string;
   subjectId?: string;
   requestedById?: string;
+  clusterId?: string | null;
+}
+
+export function applyDedupeKey(dedupeKey: string, clusterId?: string | null): string {
+  if (!clusterId || clusterId === HOME_CLUSTER) return dedupeKey;
+  return `${clusterId}:${dedupeKey}`;
 }
 
 @Injectable()
@@ -83,10 +91,13 @@ export class ApplyQueueService implements OnModuleInit, OnModuleDestroy {
 
   async enqueue(input: EnqueueInput): Promise<void> {
     const manifest = (input.manifest ?? null) as object | null;
+    const clusterId = input.clusterId ?? null;
+    const dedupeKey = applyDedupeKey(input.dedupeKey, clusterId);
     await this.prisma.k8sApplyItem.upsert({
-      where: { dedupeKey: input.dedupeKey },
+      where: { dedupeKey },
       create: {
-        dedupeKey: input.dedupeKey,
+        dedupeKey,
+        clusterId,
         opType: input.opType,
         manifest: manifest ?? undefined,
         deploymentId: input.deploymentId ?? null,
@@ -95,6 +106,7 @@ export class ApplyQueueService implements OnModuleInit, OnModuleDestroy {
       },
       update: {
         manifest: manifest ?? undefined,
+        clusterId,
         generation: { increment: 1 },
         status: 'pending',
         attempts: 0,
@@ -153,9 +165,9 @@ export class ApplyQueueService implements OnModuleInit, OnModuleDestroy {
     return result.count;
   }
 
-  async hasOpenItem(dedupeKey: string): Promise<boolean> {
+  async hasOpenItem(dedupeKey: string, clusterId?: string | null): Promise<boolean> {
     const row = await this.prisma.k8sApplyItem.findUnique({
-      where: { dedupeKey },
+      where: { dedupeKey: applyDedupeKey(dedupeKey, clusterId) },
       select: { status: true }
     });
     return row?.status === 'pending' || row?.status === 'applying';
@@ -198,7 +210,7 @@ export class ApplyQueueService implements OnModuleInit, OnModuleDestroy {
       )
       RETURNING "id", "dedupe_key" AS "dedupeKey", "op_type" AS "opType", "manifest",
                 "generation", "attempts", "deployment_id" AS "deploymentId",
-                "sandbox_id" AS "subjectId"
+                "sandbox_id" AS "subjectId", "cluster_id" AS "clusterId"
     `;
   }
 
@@ -235,7 +247,7 @@ export class ApplyQueueService implements OnModuleInit, OnModuleDestroy {
     }
 
     const attempts = item.attempts + 1;
-    if (result.terminal || attempts >= MAX_ATTEMPTS) {
+    if (result.terminal || (attempts >= MAX_ATTEMPTS && !result.unavailable)) {
       await this.prisma.k8sApplyItem.update({
         where: { id: item.id },
         data: {
@@ -265,7 +277,7 @@ export class ApplyQueueService implements OnModuleInit, OnModuleDestroy {
       where: { id: item.id },
       data: {
         status: 'pending',
-        attempts,
+        attempts: result.unavailable ? Math.min(attempts, MAX_ATTEMPTS - 1) : attempts,
         notBefore: new Date(Date.now() + backoff),
         lastError: result.error ?? null,
         claimedBy: null,

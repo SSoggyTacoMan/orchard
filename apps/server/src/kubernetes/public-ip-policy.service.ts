@@ -4,21 +4,26 @@ import {
   Optional,
   ServiceUnavailableException
 } from '@nestjs/common';
-import type * as k8s from '@kubernetes/client-node';
+import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../prisma/prisma.service';
 import { InstanceConfigService } from '../instance-config/instance-config.service';
 import { InstanceSettingsService } from '../instance-settings/instance-settings.service';
-import { KubernetesService } from './kubernetes.service';
+import { ClusterRegistryService } from './cluster-registry.service';
 import { canonicalIp, foreignHolders, type ShareWith } from './public-ip-policy';
 
 @Injectable()
 export class PublicIpPolicyService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly kubernetes: KubernetesService,
     private readonly instanceConfig: InstanceConfigService,
+    private readonly registry: ClusterRegistryService,
     @Optional() private readonly settings?: InstanceSettingsService
   ) {}
+
+  private async listServices(clusterId: string): Promise<k8s.V1Service[]> {
+    const core = this.registry.require(clusterId).makeApiClient(k8s.CoreV1Api);
+    return (await core.listServiceForAllNamespaces()).body.items;
+  }
 
   private isInstanceDefault(ip: string): boolean {
     const fallback = canonicalIp(this.instanceConfig.defaultPublicIp());
@@ -71,7 +76,7 @@ export class PublicIpPolicyService {
     const own = new Set(await this.orgNamespaces(organizationId));
     let services: k8s.V1Service[];
     try {
-      services = (await this.kubernetes.getCoreV1Api().listServiceForAllNamespaces()).body.items;
+      services = await this.listServices(await this.registry.clusterForOrg(organizationId));
     } catch {
       throw new ServiceUnavailableException(
         "Couldn't confirm that no other tenant holds this IP because Kubernetes didn't answer. Try again shortly."
@@ -92,7 +97,7 @@ export class PublicIpPolicyService {
     ].sort();
     let services: k8s.V1Service[];
     try {
-      services = (await this.kubernetes.getCoreV1Api().listServiceForAllNamespaces()).body.items;
+      services = await this.listServices(await this.registry.clusterOf(namespace));
     } catch {
       throw new ServiceUnavailableException(
         "Couldn't check who else holds this IP because Kubernetes didn't answer. Try again shortly."

@@ -8,6 +8,7 @@ import {
   SERVICELB_NAMESPACE_LABEL
 } from '../src/kubernetes/public-endpoint';
 import { K8sNetworkService } from '../src/kubernetes/k8s-network.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 
 const NOW = Date.parse('2026-11-15T12:00:00Z');
 const UID = 'svc-uid-1';
@@ -255,7 +256,7 @@ test('cleanBalancerMessage trims, strips prefixes and caps length', () => {
 function networkWith(core: Record<string, (...args: any[]) => Promise<any>>) {
   const kc = { makeApiClient: () => core };
   const kubernetes = { kc, ensureKubeConfig: () => undefined };
-  return new K8sNetworkService({} as any, kubernetes as any, {} as any);
+  return new K8sNetworkService({} as any, kubernetes as any, {} as any, fakeClusterRegistry(kc));
 }
 
 test('a failed read is unknown, never failed', async () => {
@@ -284,7 +285,12 @@ test('no kubeconfig is unknown', async () => {
       throw new Error('Kubernetes API not available');
     }
   };
-  const net = new K8sNetworkService({} as any, kubernetes as any, {} as any);
+  const net = new K8sNetworkService(
+    {} as any,
+    kubernetes as any,
+    {} as any,
+    fakeClusterRegistry(null)
+  );
   const statuses = await net.publicEndpointStatuses('acme-prod', ['web-pub-t31234']);
   assert.equal(statuses.get('web-pub-t31234')?.state, 'unknown');
 });

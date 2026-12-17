@@ -30,6 +30,7 @@ export interface ClusterSettings {
   backupProxyEndpoint?: string;
   ciliumEnabled?: boolean;
   extraDenyCidrs?: string;
+  tenantRuntimeClass?: string;
 }
 
 const SETTING_ENV: Record<keyof ClusterSettings, string> = {
@@ -46,7 +47,8 @@ const SETTING_ENV: Record<keyof ClusterSettings, string> = {
   cnpgOperatorNamespace: 'CNPG_OPERATOR_NAMESPACE',
   backupProxyEndpoint: 'BACKUP_PROXY_ENDPOINT',
   ciliumEnabled: 'CILIUM_ENABLED',
-  extraDenyCidrs: 'PLATFORM_EXTRA_DENY_CIDRS'
+  extraDenyCidrs: 'PLATFORM_EXTRA_DENY_CIDRS',
+  tenantRuntimeClass: 'TENANT_RUNTIME_CLASS'
 };
 
 export const CLUSTER_SETTING_KEYS = Object.keys(SETTING_ENV) as (keyof ClusterSettings)[];
@@ -184,7 +186,7 @@ export class ClusterRegistryService implements OnModuleInit, OnModuleDestroy {
         });
         continue;
       }
-      const stamp = `${row.kubeconfig ?? ''}|${row.updatedAt.getTime()}`;
+      const stamp = row.kubeconfig ?? '';
       let kc = existing?.credentialStamp === stamp ? existing.kc : null;
       if (!kc && row.kubeconfig && row.status !== 'disabled') {
         try {

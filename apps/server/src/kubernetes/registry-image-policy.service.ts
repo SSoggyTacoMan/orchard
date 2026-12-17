@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../prisma/prisma.service';
 import { LeaseService } from '../coordination/lease.service';
-import { KubernetesService } from './kubernetes.service';
+import { ClusterRegistryService, HOME_CLUSTER } from './cluster-registry.service';
 import {
   REGISTRY_FOREIGN_ANNOTATION,
   REGISTRY_OWN_ANNOTATION,
@@ -30,7 +30,7 @@ export class RegistryImagePolicyService implements OnModuleInit, OnModuleDestroy
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly kubernetes: KubernetesService,
+    private readonly registry: ClusterRegistryService,
     private readonly lease: LeaseService
   ) {}
 
@@ -69,11 +69,14 @@ export class RegistryImagePolicyService implements OnModuleInit, OnModuleDestroy
     const hosts = [process.env.DOCKER_REGISTRY_PULL, process.env.DOCKER_REGISTRY_PUSH]
       .filter((host): host is string => Boolean(host))
       .map((host) => host.toLowerCase().replace(/:443$/, ''));
-    const { kc } = this.kubernetes;
-    if (!kc) return;
-    const custom = kc.makeApiClient(k8s.CustomObjectsApi);
+    const clusters = this.registry.usableIds();
+    if (clusters.length === 0) return;
     if (setting === 'off' || hosts.length === 0) {
-      await this.remove(custom);
+      for (const clusterId of clusters) {
+        await this.forCluster(clusterId, (kc) =>
+          this.remove(kc.makeApiClient(k8s.CustomObjectsApi))
+        );
+      }
       return;
     }
     const registryProject = process.env.REGISTRY_PROJECT || 'orchard';
@@ -89,19 +92,52 @@ export class RegistryImagePolicyService implements OnModuleInit, OnModuleDestroy
         )
       }))
     );
-    await this.syncNamespaces(kc, wanted);
     const mode =
       setting === 'auto' ? this.resolveAuto(projects, wanted, hosts, registryProject) : setting;
-    await this.upsert(
-      custom,
-      'validatingadmissionpolicies',
-      registryImagePolicy(hosts, registryProject)
-    );
-    await this.upsert(
-      custom,
-      'validatingadmissionpolicybindings',
-      registryImagePolicyBinding(mode)
-    );
+    const placement = await this.namespaceClusters();
+    for (const clusterId of clusters) {
+      await this.forCluster(clusterId, async (kc) => {
+        const custom = kc.makeApiClient(k8s.CustomObjectsApi);
+        await this.syncNamespaces(
+          kc,
+          new Map(
+            [...wanted].filter(([ns]) => (placement.get(ns) ?? HOME_CLUSTER) === clusterId)
+          )
+        );
+        await this.upsert(
+          custom,
+          'validatingadmissionpolicies',
+          registryImagePolicy(hosts, registryProject)
+        );
+        await this.upsert(
+          custom,
+          'validatingadmissionpolicybindings',
+          registryImagePolicyBinding(mode)
+        );
+      });
+    }
+  }
+
+  private async forCluster(
+    clusterId: string,
+    apply: (kc: k8s.KubeConfig) => Promise<void>
+  ): Promise<void> {
+    const kc = this.registry.kc(clusterId);
+    if (!kc) return;
+    try {
+      await apply(kc);
+    } catch (e: any) {
+      this.logger.warn(
+        `tenant image policy reconcile skipped on cluster ${clusterId}: ${e?.body?.message ?? e?.message ?? e}`
+      );
+    }
+  }
+
+  private async namespaceClusters(): Promise<Map<string, string>> {
+    const rows = await this.prisma.environment.findMany({
+      select: { namespace: true, clusterId: true }
+    });
+    return new Map(rows.map((row) => [row.namespace, row.clusterId]));
   }
 
   private async loadProjects() {

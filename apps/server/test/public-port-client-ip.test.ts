@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { K8sNetworkService } from '../src/kubernetes/k8s-network.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 import { KubernetesService } from '../src/kubernetes/kubernetes.service';
 import { snapshotPublicPortState } from '../src/kubernetes/port-utils';
 
@@ -32,7 +33,7 @@ function network(calls: Call[]) {
       return { server: 'https://x' };
     }
   };
-  return new (K8sNetworkService as any)({}, kube, { onAcquired() {} }) as K8sNetworkService;
+  return new (K8sNetworkService as any)({}, kube, { onAcquired() {} }, fakeClusterRegistry(kube.kc)) as K8sNetworkService;
 }
 
 async function exposedPolicy(preserveClientIp?: boolean) {

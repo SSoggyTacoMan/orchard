@@ -8,6 +8,7 @@ import {
   sharedIpAnnotations
 } from '../src/kubernetes/public-ip-policy';
 import { PublicIpPolicyService } from '../src/kubernetes/public-ip-policy.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 
 function lb(namespace: string, name: string, ip: string, annotations: Record<string, string> = {}) {
   return {
@@ -119,8 +120,8 @@ function policy(opts: {
         where.namespace.startsWith('a-') ? { project: { organizationId: 'org-a' } } : null
     }
   };
-  const kubernetes = {
-    getCoreV1Api: () => ({
+  const kc = {
+    makeApiClient: () => ({
       listServiceForAllNamespaces: async () => {
         if (opts.services instanceof Error) throw opts.services;
         return { body: { items: opts.services ?? [] } };
@@ -131,8 +132,8 @@ function policy(opts: {
   const settings = { isPublicIpSharingAllowed: async () => Boolean(opts.sharing) };
   return new PublicIpPolicyService(
     prisma as any,
-    kubernetes as any,
     instanceConfig as any,
+    fakeClusterRegistry(kc),
     settings as any
   );
 }

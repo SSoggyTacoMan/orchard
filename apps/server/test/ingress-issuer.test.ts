@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { K8sNetworkService } from '../src/kubernetes/k8s-network.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 import { KubernetesService } from '../src/kubernetes/kubernetes.service';
 import { CERT_CLUSTER_ISSUER } from '../src/projects/projects.utils';
 import {
@@ -66,7 +67,7 @@ test('createIngress drops a tenant-chosen issuer but keeps the platform one', as
   const calls: { method: string; args: any[] }[] = [];
   const kube: any = new (KubernetesService as any)({});
   kube.kc = fakeKc(calls);
-  const net = new (K8sNetworkService as any)({}, kube, { onAcquired() {} });
+  const net = new (K8sNetworkService as any)({}, kube, { onAcquired() {} }, fakeClusterRegistry(kube.kc));
   const base = {
     namespace: 'ns',
     name: 'i',

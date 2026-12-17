@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IngressService } from '../src/projects/ingress.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 
 function harness(opts: { createFails?: boolean } = {}) {
   const k8s: string[] = [];
@@ -43,7 +44,10 @@ function harness(opts: { createFails?: boolean } = {}) {
       }
     },
     audit: { log: async () => {} },
+    registry: fakeClusterRegistry(null),
+    memberNamespaces: new Map(),
     k8sNetwork: {
+      assertProtectionProxyAvailable: async () => {},
       createIngress: async (args: any) => {
         events.push('k8s-create');
         k8s.push(`create ${args.name} ${args.host}`);

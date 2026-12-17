@@ -9,6 +9,7 @@ import {
   abuseQuotaHard
 } from '../src/kubernetes/tenant-abuse-quota';
 import { K8sNamespaceService } from '../src/kubernetes/k8s-namespace.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 
 const GiB = 1024 ** 3;
 
@@ -67,7 +68,8 @@ function service() {
   const instance = new K8sNamespaceService(
     {} as any,
     { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined } as any,
-    {} as any
+    {} as any,
+    fakeClusterRegistry({ makeApiClient: () => api })
   );
   return { instance, calls };
 }

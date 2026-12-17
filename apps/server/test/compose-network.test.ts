@@ -3,12 +3,14 @@ import test from 'node:test';
 import { ComposeStacksService } from '../src/compose-stacks/compose-stacks.service';
 import { K8sWorkloadService } from '../src/kubernetes/k8s-workload.service';
 import { IngressService } from '../src/projects/ingress.service';
+import { fakeClusterRegistry } from './support/cluster-registry-fake';
 import {
   composeAliasName,
   parseComposePorts,
   planComposeAliases,
   urlPortOf
 } from '../src/compose-stacks/compose-network';
+import { homeRegistry } from './support/home-registry';
 
 const WORDPRESS = `
 services:
@@ -205,6 +207,11 @@ function k8sHarness(live: Record<string, any>) {
     }
   };
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.ensureKubeConfig = () => undefined;
   service.kubernetes = { kc: { makeApiClient: () => core } };
   return { service, calls };
@@ -241,6 +248,8 @@ test('only a published compose port gets a generated URL', async () => {
     const ingress = Object.create(IngressService.prototype);
     const hosts: string[] = [];
     ingress.logger = { warn() {} };
+    ingress.registry = fakeClusterRegistry(null);
+    ingress.memberNamespaces = new Map();
     ingress.usersService = { findOrCreateByClerkId: async () => ({ id: 'u', email: 'e' }) };
     ingress.authz = { requireProjectEdit: async () => {} };
     ingress.prisma = {

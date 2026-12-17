@@ -1,4 +1,10 @@
-import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Optional,
+  ServiceUnavailableException
+} from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { parseMemory } from './quantity';
 import * as k8s from '@kubernetes/client-node';
 import { clusterPods, type SnapshotRead } from './cluster-snapshot';
@@ -13,6 +19,9 @@ import {
 import type { PodSizing } from './resource-spec';
 import { assertValidClaimName, assertValidVolumeSize, isPlatformOwnedClaim } from './pvc-limits';
 import { setClusterDenySource } from '../notifications/webhook-guard';
+import type { ClusterRegistryService, ClusterSettings } from './cluster-registry.service';
+
+const HOME = 'home';
 
 export const ALLOWED_INGRESS_ANNOTATION_KEYS = new Set<string>([
   'cert-manager.io/cluster-issuer',
@@ -265,7 +274,12 @@ export interface CreateIngressOptions {
 export class KubernetesService {
   kc: k8s.KubeConfig | null;
 
-  constructor(private readonly prisma: PrismaService) {
+  private registryRef: ClusterRegistryService | null = null;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly moduleRef?: ModuleRef
+  ) {
     try {
       this.kc = new k8s.KubeConfig();
       if (process.env.KUBECONFIG_BASE64) {
@@ -355,7 +369,7 @@ export class KubernetesService {
   }
 
   onModuleInit() {
-    setClusterDenySource(() => this.clusterExceptCidrs());
+    setClusterDenySource(() => this.allClusterExceptCidrs());
   }
 
   ensureKubeConfig() {
@@ -367,111 +381,171 @@ export class KubernetesService {
     }
   }
 
-  private ciliumProbe: { at: number; result: boolean } | null = null;
+  async clusters(): Promise<ClusterRegistryService | null> {
+    if (this.registryRef) return this.registryRef;
+    if (!this.moduleRef) return null;
+    const { ClusterRegistryService: Registry } = await import('./cluster-registry.service.js');
+    try {
+      this.registryRef = this.moduleRef.get(Registry, { strict: false });
+    } catch {
+      return null;
+    }
+    return this.registryRef;
+  }
+
+  async kcOf(clusterId: string = HOME): Promise<k8s.KubeConfig | null> {
+    if (clusterId === HOME) return this.kc;
+    return (await this.clusters())?.kc(clusterId) ?? null;
+  }
+
+  async clusterOf(namespace: string | null | undefined): Promise<string> {
+    const registry = await this.clusters();
+    return registry ? registry.clusterOf(namespace) : HOME;
+  }
+
+  async kcFor(namespace: string | null | undefined): Promise<k8s.KubeConfig> {
+    const registry = await this.clusters();
+    if (registry) return registry.kcFor(namespace);
+    this.ensureKubeConfig();
+    return this.kc!;
+  }
+
+  async settingOf(clusterId: string, key: keyof ClusterSettings): Promise<string | undefined> {
+    const registry = await this.clusters();
+    if (registry) return registry.setting(clusterId, key);
+    if (clusterId !== HOME) return undefined;
+    const fallback: Partial<Record<keyof ClusterSettings, string | undefined>> = {
+      storageClass: process.env.K8S_STORAGE_CLASS,
+      publicExposureIp: process.env.PUBLIC_EXPOSURE_IP,
+      ciliumEnabled: process.env.CILIUM_ENABLED,
+      extraDenyCidrs: process.env.PLATFORM_EXTRA_DENY_CIDRS
+    };
+    const value = fallback[key];
+    return value === undefined || value === '' ? undefined : value;
+  }
+
+  private ciliumProbe = new Map<string, { at: number; result: boolean }>();
 
   private static readonly CILIUM_PROBE_TTL_MS = 5 * 60 * 1000;
 
-  private apiserverProbe: { at: number; result: ApiserverEndpoints } | null = null;
+  private apiserverProbe = new Map<string, { at: number; result: ApiserverEndpoints }>();
 
-  async apiserverEndpoints(): Promise<ApiserverEndpoints | null> {
-    if (!this.kc) return null;
-    const cached = this.apiserverProbe;
+  async apiserverEndpoints(clusterId: string = HOME): Promise<ApiserverEndpoints | null> {
+    const kc = await this.kcOf(clusterId);
+    if (!kc) return null;
+    const cached = this.apiserverProbe.get(clusterId);
     if (cached && Date.now() - cached.at < KubernetesService.CILIUM_PROBE_TTL_MS) {
       return cached.result;
     }
     try {
-      const core = this.kc.makeApiClient(k8s.CoreV1Api);
+      const core = kc.makeApiClient(k8s.CoreV1Api);
       const [{ body: service }, { body: endpoints }] = await Promise.all([
         core.readNamespacedService('kubernetes', 'default'),
         core.readNamespacedEndpoints('kubernetes', 'default')
       ]);
       const result = apiserverEndpointsFrom(service, endpoints);
       if (!result) throw new Error('the kubernetes Service lists no endpoints');
-      this.apiserverProbe = { at: Date.now(), result };
+      this.apiserverProbe.set(clusterId, { at: Date.now(), result });
       return result;
     } catch (err) {
       if (!cached) throw err;
-      console.warn(`[K8s] could not read the API server endpoints: ${(err as Error).message}`);
+      console.warn(
+        `[K8s] could not read the API server endpoints on ${clusterId}: ${(err as Error).message}`
+      );
       return cached.result;
     }
   }
 
-  private clusterExceptProbe: { at: number; result: string[] } | null = null;
+  private clusterExceptProbe = new Map<string, { at: number; result: string[] }>();
 
   private static readonly CLUSTER_EXCEPT_FAILURE_TTL_MS = 30 * 1000;
 
-  async clusterExceptCidrs(opts: { refresh?: boolean } = {}): Promise<string[]> {
-    const cached = this.clusterExceptProbe;
+  async clusterExceptCidrs(opts: { refresh?: boolean; clusterId?: string } = {}): Promise<string[]> {
+    const clusterId = opts.clusterId ?? HOME;
+    const cached = this.clusterExceptProbe.get(clusterId);
     if (!opts.refresh && cached && Date.now() < cached.at) return cached.result;
-    const found: string[] = [...extraDenyCidrs()];
+    const found: string[] = [
+      ...extraDenyCidrs({
+        PLATFORM_EXTRA_DENY_CIDRS: await this.settingOf(clusterId, 'extraDenyCidrs')
+      })
+    ];
     let complete = true;
-    if (this.kc) {
+    const kc = await this.kcOf(clusterId);
+    if (!kc) complete = clusterId === HOME;
+    if (kc) {
       try {
-        const nodes = await this.kc.makeApiClient(k8s.CoreV1Api).listNode();
+        const nodes = await kc.makeApiClient(k8s.CoreV1Api).listNode();
         found.push(...nodeAddresses(nodes.body.items));
       } catch (err) {
         complete = false;
         console.warn(
-          `[K8s] could not list nodes for the egress deny list: ${(err as Error).message}`
+          `[K8s] could not list nodes on ${clusterId} for the egress deny list: ${(err as Error).message}`
         );
       }
       try {
-        const apiserver = await this.apiserverEndpoints();
+        const apiserver = await this.apiserverEndpoints(clusterId);
         found.push(...(apiserver?.ips ?? []));
       } catch (err) {
         complete = false;
-        console.warn(`[K8s] could not read the API server endpoints: ${(err as Error).message}`);
+        console.warn(
+          `[K8s] could not read the API server endpoints on ${clusterId}: ${(err as Error).message}`
+        );
       }
-      found.push(...(await serverHostAddresses(this.kc.getCurrentCluster()?.server)));
+      found.push(...(await serverHostAddresses(kc.getCurrentCluster()?.server)));
     }
     const result = ipv4Excepts(complete || !cached ? found : [...cached.result, ...found]);
-    this.clusterExceptProbe = {
+    this.clusterExceptProbe.set(clusterId, {
       at:
         Date.now() +
         (complete
           ? KubernetesService.CILIUM_PROBE_TTL_MS
           : KubernetesService.CLUSTER_EXCEPT_FAILURE_TTL_MS),
       result
-    };
+    });
     return result;
   }
 
-  /**
-   * Whether Cilium-backed edge features (basic auth via CiliumEnvoyConfig,
-   * per-tenant CiliumNetworkPolicy) can actually be used. CILIUM_ENABLED is a
-   * hard override for operators; otherwise this probes the cluster, so an
-   * install that already runs Cilium keeps working without any new config.
-   *
-   * Both the CRD and the create permission have to be there: on a chart
-   * install with `cilium.enabled: false` the CRDs may exist while the control
-   * plane has no rbac for them, and creating an ingress that silently skipped
-   * its auth filter is worse than refusing to create it.
-   */
-  async isCiliumAvailable(): Promise<boolean> {
-    const override = process.env.CILIUM_ENABLED;
+  async clusterExceptCidrsFor(namespace: string | null | undefined): Promise<string[]> {
+    return this.clusterExceptCidrs({ clusterId: await this.clusterOf(namespace) });
+  }
+
+  async allClusterExceptCidrs(): Promise<string[]> {
+    const registry = await this.clusters();
+    const ids = new Set<string>([HOME, ...(registry?.usableIds() ?? [])]);
+    const lists = await Promise.all(
+      [...ids].map((clusterId) => this.clusterExceptCidrs({ clusterId }).catch(() => []))
+    );
+    return ipv4Excepts(lists.flat());
+  }
+
+  async isCiliumAvailable(clusterId: string = HOME): Promise<boolean> {
+    const override = await this.settingOf(clusterId, 'ciliumEnabled');
     if (override === 'true') return true;
     if (override === 'false') return false;
-    if (!this.kc) return false;
+    const kc = await this.kcOf(clusterId);
+    if (!kc) return false;
 
-    const cached = this.ciliumProbe;
+    const cached = this.ciliumProbe.get(clusterId);
     if (cached && Date.now() - cached.at < KubernetesService.CILIUM_PROBE_TTL_MS) {
       return cached.result;
     }
 
-    const result = await this.probeCilium();
-    this.ciliumProbe = { at: Date.now(), result };
+    const result = await this.probeCilium(kc);
+    this.ciliumProbe.set(clusterId, { at: Date.now(), result });
     return result;
   }
 
-  private async probeCilium(): Promise<boolean> {
+  async isCiliumAvailableFor(namespace: string | null | undefined): Promise<boolean> {
+    return this.isCiliumAvailable(await this.clusterOf(namespace));
+  }
+
+  private async probeCilium(kc: k8s.KubeConfig): Promise<boolean> {
     try {
-      const groups = await this.kc!.makeApiClient(k8s.ApisApi).getAPIVersions();
+      const groups = await kc.makeApiClient(k8s.ApisApi).getAPIVersions();
       const present = (groups.body.groups || []).some((group) => group.name === 'cilium.io');
       if (!present) return false;
 
-      const review = await this.kc!.makeApiClient(
-        k8s.AuthorizationV1Api
-      ).createSelfSubjectAccessReview({
+      const review = await kc.makeApiClient(k8s.AuthorizationV1Api).createSelfSubjectAccessReview({
         apiVersion: 'authorization.k8s.io/v1',
         kind: 'SelfSubjectAccessReview',
         spec: {
@@ -496,8 +570,8 @@ export class KubernetesService {
     return this.kc!.makeApiClient(k8s.CoreV1Api);
   }
 
-  async getDefaultNodeIp(coreApi: k8s.CoreV1Api): Promise<string | null> {
-    const configured = process.env.PUBLIC_EXPOSURE_IP?.trim();
+  async getDefaultNodeIp(coreApi: k8s.CoreV1Api, clusterId: string = HOME): Promise<string | null> {
+    const configured = (await this.settingOf(clusterId, 'publicExposureIp'))?.trim();
     if (configured) return configured;
     try {
       const nodes = await coreApi.listNode();
@@ -514,7 +588,7 @@ export class KubernetesService {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error('[K8s] Failed to fetch node IP:', message);
+      console.error(`[K8s] Failed to fetch node IP on ${clusterId}:`, message);
     }
     return null;
   }
@@ -572,14 +646,12 @@ export class KubernetesService {
   }
 
   async deletePVC(namespace: string, name: string) {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || '').trim();
     const cleanName = String(name || '').trim();
 
     if (!cleanNamespace || !cleanName) return;
 
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcFor(cleanNamespace)).makeApiClient(k8s.CoreV1Api);
 
     try {
       await coreApi.deleteNamespacedPersistentVolumeClaim(cleanName, cleanNamespace);
@@ -591,15 +663,17 @@ export class KubernetesService {
   }
 
   async createPVC(namespace: string, name: string, storageSize = '1Gi') {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || '').trim();
     const cleanName = String(name || '').trim();
 
     if (!cleanNamespace || !cleanName) return;
     assertValidClaimName(cleanName);
 
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcFor(cleanNamespace)).makeApiClient(k8s.CoreV1Api);
+    const storageClassName = await this.settingOf(
+      await this.clusterOf(cleanNamespace),
+      'storageClass'
+    );
 
     try {
       const { body: existing } = await coreApi.readNamespacedPersistentVolumeClaim(
@@ -643,7 +717,7 @@ export class KubernetesService {
       },
       spec: {
         accessModes: ['ReadWriteOnce'],
-        storageClassName: process.env.K8S_STORAGE_CLASS || undefined,
+        storageClassName: storageClassName || undefined,
         resources: {
           requests: {
             storage: storageSize
