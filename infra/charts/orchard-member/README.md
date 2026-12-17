@@ -65,7 +65,7 @@ Network paths:
    Without metrics and logs, use `--set metrics.enabled=false --set logs.enabled=false` instead of the `home.*` values.
 
 3. Follow the commands that the chart prints to build a kubeconfig from the ServiceAccount token. Set `server` to an address the home server pods can reach, and paste the kubeconfig in **Instance admin** > **Clusters**.
-4. Set the cluster's settings in Orchard: at least the ingress class, certificate issuer, storage class, app domain and registry project. A member does not inherit the home cluster's domains, public address, backup endpoint, deny list or registry project.
+4. Set the cluster's settings in Orchard: at least the app domain and registry project, plus the ingress class, certificate issuer, storage class and tenant runtime class if the cluster's defaults are not what you want. A member never inherits the home server's environment variables. Without a certificate issuer, apps on the cluster are served over plain HTTP.
 
 Orchard places no organization on the cluster until it passes the isolation gate: the admission policies and their bindings, a NetworkPolicy enforcer, the tenant secrets ClusterRole, the tenant RuntimeClass if one is configured, and a registry project.
 
