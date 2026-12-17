@@ -36,6 +36,7 @@ import { AuditService } from '../audit/audit.service';
 import { ProjectAccessService } from './project-access.service';
 import { EnvironmentsService } from './environments.service';
 import { NamespaceTeardownService } from './namespace-teardown.service';
+import { assertClustersReachableForDelete, namespaceClusters } from './namespace-delete-guard';
 import { DeploymentsService } from './deployments.service';
 import {
   formatSlug,
@@ -638,7 +639,10 @@ export class ProjectsService {
 
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      include: { organization: true, environments: { select: { namespace: true } } }
+      include: {
+        organization: true,
+        environments: { select: { namespace: true, clusterId: true } }
+      }
     });
 
     if (!project) {
@@ -656,10 +660,30 @@ export class ProjectsService {
   ) {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
-      include: { organization: true, environments: { select: { namespace: true } } }
+      include: {
+        organization: true,
+        environments: { select: { namespace: true, clusterId: true } }
+      }
     });
     if (!project) return null;
     return this.destroyProject(project, null, cause);
+  }
+
+  async deleteProjectForOrganizationDelete(projectId: string, actorUserId: string | null) {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      include: {
+        organization: true,
+        environments: { select: { namespace: true, clusterId: true } }
+      }
+    });
+    if (!project) return null;
+    return this.destroyProject(
+      project,
+      actorUserId ? { userId: actorUserId } : null,
+      { reason: 'organization.deleted' },
+      true
+    );
   }
 
   private async destroyProject(
@@ -669,12 +693,22 @@ export class ProjectsService {
       slug: string;
       namespace: string;
       organizationId: string;
-      environments: { namespace: string }[];
+      environments: { namespace: string; clusterId: string }[];
     },
     actor: { userId: string; email?: string } | null,
-    cause: Record<string, unknown>
+    cause: Record<string, unknown>,
+    keepData = actor === null
   ) {
     const projectId = project.id;
+    const namespaces = new Set<string>([
+      project.namespace,
+      ...project.environments.map((env) => env.namespace)
+    ]);
+    assertClustersReachableForDelete(
+      this.registry,
+      await namespaceClusters(this.registry, namespaces, project.environments),
+      `the ${project.name} project`
+    );
 
     // Capture guests on this project who'll be orphaned by its deletion so we
     // can drop their OrganizationMember rows below. Spec: a guest with zero
@@ -699,22 +733,22 @@ export class ProjectsService {
       namespace: project.namespace,
       reason: 'project.deleted',
       actor: actor ?? { userId: undefined },
-      keepData: actor === null
+      keepData
     });
 
-    const namespaces = new Set<string>([
-      project.namespace,
-      ...project.environments.map((env) => env.namespace)
-    ]);
     for (const namespace of namespaces) {
-      if (namespace === project.namespace) {
-        await this.k8sNamespace.deleteNamespace(namespace);
-        continue;
+      if (namespace !== project.namespace) {
+        await this.tailscaleService.cleanupNamespace(namespace).catch(() => {});
       }
-      await this.tailscaleService.cleanupNamespace(namespace).catch(() => {});
-      await this.k8sNamespace
-        .deleteNamespace(namespace)
-        .catch((e) => console.error(`[Projects] deleteNamespace(${namespace}) failed:`, e));
+      try {
+        await this.k8sNamespace.deleteNamespace(namespace);
+      } catch (e) {
+        console.error(
+          `[Projects] deleteNamespace(${namespace}) failed, keeping project ${projectId}:`,
+          e
+        );
+        throw e;
+      }
     }
 
     // Atomically delete the project and orphan-clean any affected guests.
@@ -723,6 +757,15 @@ export class ProjectsService {
     // that was just legitimately attached elsewhere.
     const droppedGuests: string[] = [];
     await this.prisma.$transaction(async (tx) => {
+      const added = await tx.environment.findFirst({
+        where: { projectId, namespace: { notIn: [...namespaces] } },
+        select: { name: true }
+      });
+      if (added) {
+        throw new ConflictException(
+          `The ${added.name} environment was created while this project was being deleted. Try deleting it again.`
+        );
+      }
       await tx.project.deleteMany({ where: { id: projectId } });
 
       for (const g of guestsOnProject) {

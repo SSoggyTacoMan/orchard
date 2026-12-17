@@ -97,7 +97,7 @@ export class AdminController {
   }
 
   @Delete('organizations/:id')
-  async deleteOrganization(@Param('id') id: string) {
-    return this.adminService.deleteOrganization(id);
+  async deleteOrganization(@Param('id') id: string, @Req() req: any) {
+    return this.adminService.deleteOrganization(id, req.auth?.userId ?? null);
   }
 }

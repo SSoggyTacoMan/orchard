@@ -15,6 +15,7 @@ import { OrgEventsService } from '../events/org-events.service';
 import { assertDeleteConfirmation, formatSlug, truncateKeepingSuffix } from './projects.utils';
 import { RegistryCredentialsService } from './registry-credentials.service';
 import { NamespaceTeardownService } from './namespace-teardown.service';
+import { assertClustersReachableForDelete, namespaceClusters } from './namespace-delete-guard';
 import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
 import {
   assertNamespaceCluster,
@@ -354,11 +355,17 @@ export class EnvironmentsService {
       name: string;
       slug: string;
       namespace: string;
+      clusterId: string;
       project: { organizationId: string };
     },
     actor: { userId: string; email?: string } | null,
     cause: Record<string, unknown>
   ) {
+    assertClustersReachableForDelete(
+      this.registry,
+      await namespaceClusters(this.registry, [env.namespace], [env]),
+      `the ${env.name} environment`
+    );
     const summary = await this.teardown.teardown({
       projectId: env.projectId,
       organizationId: env.project.organizationId,
@@ -368,9 +375,14 @@ export class EnvironmentsService {
       actor: actor ?? { userId: undefined },
       keepData: actor === null
     });
-    await this.k8sNamespace
-      .deleteNamespace(env.namespace)
-      .catch((e) => this.logger.warn(`deleteNamespace(${env.namespace}) failed: ${e?.message}`));
+    try {
+      await this.k8sNamespace.deleteNamespace(env.namespace);
+    } catch (e: any) {
+      this.logger.warn(
+        `deleteNamespace(${env.namespace}) failed, keeping environment ${env.id}: ${e?.message}`
+      );
+      throw e;
+    }
     await this.prisma.environment.deleteMany({ where: { id: env.id } });
     await this.k8sNamespace
       .applyProjectDatabaseIngress(env.projectId)

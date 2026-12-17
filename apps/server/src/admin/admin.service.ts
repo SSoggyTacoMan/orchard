@@ -13,7 +13,13 @@ import { AuditService } from '../audit/audit.service';
 import { AuthorizationService } from '../auth/authorization.service';
 import { ACCOUNT_SCOPE } from '../users/account-scope';
 import { UsersService } from '../users/users.service';
+import { ModuleRef } from '@nestjs/core';
 import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import {
+  assertClustersReachableForDelete,
+  namespaceClusters
+} from '../projects/namespace-delete-guard';
+import type { ProjectsService as ProjectsServiceType } from '../projects/projects.service';
 import {
   defaultClusterIdFrom,
   isPlaceableRow,
@@ -29,7 +35,8 @@ export class AdminService {
     private readonly authz: AuthorizationService,
     private readonly settings: InstanceSettingsService,
     private readonly users: UsersService,
-    private readonly registry: ClusterRegistryService
+    private readonly registry: ClusterRegistryService,
+    private readonly moduleRef: ModuleRef
   ) {}
 
   async getStats() {
@@ -429,7 +436,7 @@ export class AdminService {
       throw new BadRequestException('clusterId must be a cluster id');
     const cluster = await tx.cluster.findUnique({
       where: { id: raw },
-      select: { id: true, name: true, status: true, statusMessage: true }
+      select: { id: true, name: true, status: true, statusMessage: true, settings: true }
     });
     if (!cluster) throw new BadRequestException('Unknown cluster');
     if (!isPlaceableRow(cluster, Boolean(this.registry.home()))) {
@@ -452,7 +459,7 @@ export class AdminService {
     return cluster.id;
   }
 
-  async deleteOrganization(orgId: string) {
+  async deleteOrganization(orgId: string, actorUserId: string | null = null) {
     const org = await this.prisma.organization.findUnique({
       where: { id: orgId },
       omit: { backupR2AccessKey: false, backupR2SecretKey: false }
@@ -461,11 +468,53 @@ export class AdminService {
       throw new NotFoundException('Organization not found');
     }
 
-    await this.prisma.organization.delete({ where: { id: orgId } });
+    const projects = await this.prisma.project.findMany({
+      where: { organizationId: orgId },
+      select: {
+        id: true,
+        namespace: true,
+        environments: { select: { namespace: true, clusterId: true } }
+      }
+    });
+    const clusterIds: string[] = [];
+    for (const project of projects) {
+      clusterIds.push(
+        ...(await namespaceClusters(
+          this.registry,
+          [project.namespace, ...project.environments.map((env) => env.namespace)],
+          project.environments
+        ))
+      );
+    }
+    assertClustersReachableForDelete(this.registry, clusterIds, `the ${org.name} organization`);
+
+    if (projects.length > 0) {
+      const { ProjectsService } = await import('../projects/projects.service.js');
+      const projectsService: ProjectsServiceType = this.moduleRef.get(ProjectsService, {
+        strict: false
+      });
+      for (const project of projects) {
+        await projectsService.deleteProjectForOrganizationDelete(project.id, actorUserId);
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const left = await tx.project.findFirst({
+        where: { organizationId: orgId },
+        select: { name: true }
+      });
+      if (left) {
+        throw new ConflictException(
+          `The ${left.name} project was created while this organization was being deleted. Try deleting it again.`
+        );
+      }
+      await tx.organization.delete({ where: { id: orgId } });
+    });
 
     // Log to global ledger only (organizationId is null because the org no longer exists / cascade safety).
     void this.audit.log({
       action: 'org.deleted',
+      actorUserId: actorUserId ?? undefined,
       targetType: 'organization',
       targetId: orgId,
       targetLabel: org.name,
