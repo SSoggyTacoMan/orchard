@@ -37,7 +37,7 @@ Add a Vercel access token scoped to your team and the team ID in **Admin > Netwo
 
 The rewrite has one route per domain. Each forwards to the app's generated Orchard domain and adds two headers: the app's token in `X-Orchard-Origin` and the domain in `X-Orchard-Host`. Any other host on the project, including its `vercel.app` address, answers 404.
 
-The ingress controller checks the token against the hash Orchard stored for that domain. When it matches, it routes the request as the domain itself: the app sees its own domain in `Host` and `X-Forwarded-Host`, and the domain's password, login protection and paths apply, not the generated domain's. A token never unlocks another app's domain, and both headers are removed before the request reaches the app. When the token doesn't match, the request is treated as direct traffic to the generated domain.
+The ingress controller checks the token against the hash Orchard stored for that domain. When it matches, it routes the request as the domain itself: the app sees its own domain in `Host` and `X-Forwarded-Host`, and the domain's password, login protection and paths apply, not the generated domain's. A token never unlocks another app's domain, and both headers are removed before the request reaches the app. If the domain isn't in the controller's list yet, which happens for up to 10 minutes after it's added, a valid token still counts as Vercel traffic to the generated domain. Any other request is treated as direct.
 
 The generated domain is only where Vercel connects, so it must point straight at the cluster, not through Cloudflare. Generated domains themselves can't use Vercel.
 
