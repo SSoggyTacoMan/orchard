@@ -2531,12 +2531,8 @@ export class K8sNetworkService implements OnModuleInit {
     }
   }
 
-  private readonly PUBLIC_DEPLOYMENT_BASE_DOMAIN = optionalDomain(
-    process.env.PUBLIC_DEPLOYMENT_DOMAIN
-  );
-
-  publicDeploymentBaseDomain(): string {
-    return this.PUBLIC_DEPLOYMENT_BASE_DOMAIN;
+  async publicDeploymentBaseDomain(namespace: string): Promise<string> {
+    return optionalDomain(await this.registry.settingFor(namespace, 'publicDeploymentDomain'));
   }
 
   publicDeploymentServiceName(deploymentName: string, port: number, protocol: string): string {

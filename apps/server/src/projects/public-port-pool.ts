@@ -69,22 +69,36 @@ function effectiveIp(raw: string | null | undefined, fallback: string): string {
   return canonicalIp(own) ?? own;
 }
 
-export async function orgIdsOnIp(db: PoolDb, ip: string, defaultIp: string): Promise<string[]> {
+export type DefaultIp = string | ((clusterId: string) => string);
+
+function canonicalDefault(defaultIp: DefaultIp, clusterId: string): string {
+  const raw = typeof defaultIp === 'function' ? defaultIp(clusterId) : defaultIp;
+  return canonicalIp(raw) ?? (raw ?? '').trim();
+}
+
+export async function orgIdsOnIp(db: PoolDb, ip: string, defaultIp: DefaultIp): Promise<string[]> {
   const target = canonicalIp(ip) ?? ip.trim();
   if (!target) return [];
-  const fallback = canonicalIp(defaultIp) ?? (defaultIp ?? '').trim();
+  const perCluster = typeof defaultIp === 'function';
   const orgs = await db.organization.findMany({
-    where: target === fallback ? undefined : { databasePublicIp: { not: null } },
-    select: { id: true, databasePublicIp: true }
+    where:
+      perCluster || target === canonicalDefault(defaultIp, '')
+        ? undefined
+        : { databasePublicIp: { not: null } },
+    select: { id: true, databasePublicIp: true, clusterId: true }
   });
-  return orgs.filter((o) => effectiveIp(o.databasePublicIp, fallback) === target).map((o) => o.id);
+  return orgs
+    .filter(
+      (o) => effectiveIp(o.databasePublicIp, canonicalDefault(defaultIp, o.clusterId)) === target
+    )
+    .map((o) => o.id);
 }
 
 export async function takenPublicPorts(
   db: PoolDb,
   opts: {
     ip: string;
-    defaultIp: string;
+    defaultIp: DefaultIp;
     protocol: string;
     reservations: boolean;
     live: number[];

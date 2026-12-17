@@ -31,6 +31,7 @@ export interface ClusterSettings {
   ciliumEnabled?: boolean;
   extraDenyCidrs?: string;
   tenantRuntimeClass?: string;
+  publicDeploymentDomain?: string;
 }
 
 const SETTING_ENV: Record<keyof ClusterSettings, string> = {
@@ -48,7 +49,8 @@ const SETTING_ENV: Record<keyof ClusterSettings, string> = {
   backupProxyEndpoint: 'BACKUP_PROXY_ENDPOINT',
   ciliumEnabled: 'CILIUM_ENABLED',
   extraDenyCidrs: 'PLATFORM_EXTRA_DENY_CIDRS',
-  tenantRuntimeClass: 'TENANT_RUNTIME_CLASS'
+  tenantRuntimeClass: 'TENANT_RUNTIME_CLASS',
+  publicDeploymentDomain: 'PUBLIC_DEPLOYMENT_DOMAIN'
 };
 
 export const CLUSTER_SETTING_KEYS = Object.keys(SETTING_ENV) as (keyof ClusterSettings)[];
@@ -60,7 +62,8 @@ export const CLUSTER_LOCAL_SETTINGS = new Set<keyof ClusterSettings>([
   'publicExposureIp',
   'ingressCname',
   'backupProxyEndpoint',
-  'extraDenyCidrs'
+  'extraDenyCidrs',
+  'publicDeploymentDomain'
 ]);
 
 export type ClusterStatus = 'connecting' | 'ready' | 'unreachable' | 'mismatch' | 'disabled';

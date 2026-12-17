@@ -115,6 +115,7 @@ function harness(setup: Setup = {}) {
 
   const service = Object.create(DeploymentsService.prototype) as any;
   service.instanceSettings = settings;
+  service.clusters = { settings: () => ({}), setting: () => undefined, clusterOf: async () => 'home' };
   service.access = {
     assertServicePortEditor: async (_d: string, _s: string, portId: string) => {
       const row = rows.find((r) => r.id === portId)!;
@@ -140,7 +141,9 @@ function harness(setup: Setup = {}) {
     organization: {
       findUnique: async ({ where }: any) => orgs.find((o) => o.id === where.id) ?? null,
       findMany: async ({ where }: any = {}) =>
-        orgs.filter((o) => where?.databasePublicIp?.not !== null || o.databasePublicIp !== null)
+        orgs
+          .filter((o) => where?.databasePublicIp?.not !== null || o.databasePublicIp !== null)
+          .map((o) => ({ clusterId: 'home', ...o }))
     },
     database: {
       findMany: async ({ where }: any) =>
@@ -199,7 +202,7 @@ function harness(setup: Setup = {}) {
       unexposed.push(args.publicPort);
     },
     upsertPublicDeploymentNetworkPolicy: async () => undefined,
-    publicDeploymentBaseDomain: () => 'tcp.example.com',
+    publicDeploymentBaseDomain: async () => 'tcp.example.com',
     publicDeploymentServiceName: (name: string, p: number, protocol: string) =>
       `${name}-public-${p}-${protocol.toLowerCase()}`,
     publicEndpointStatuses: async (_ns: string, names: string[]) => {
@@ -917,6 +920,7 @@ test(
       { name: 'api', servicePort: 81, containerPort: 4001, protocol: 'TCP' }
     ];
     const service = Object.create(DeploymentsService.prototype) as any;
+    service.clusters = { settings: () => ({}), setting: () => undefined, clusterOf: async () => 'home' };
     const record = {
       id: 's1',
       name: 'game',
@@ -940,7 +944,7 @@ test(
     service.syncIngressesForService = async () => undefined;
     service.syncPublicDeploymentNetworkPolicy = async () => undefined;
     service.reapplyEnvForResource = async () => undefined;
-    service.addInternalUrlsToDeployment = (r: unknown) => r;
+    service.addInternalUrlsToDeployment = async (r: unknown) => r;
     service.prisma = {
       $transaction: (fn: (tx: any) => Promise<unknown>) => fn(service.prisma),
       organization: { findUnique: async () => ({ databasePublicIp: IP }) },
@@ -1174,3 +1178,18 @@ test(
     }
   })
 );
+
+test('organizations without their own address resolve to their own cluster default', async () => {
+  const db = {
+    organization: {
+      findMany: async () => [
+        { id: 'h', databasePublicIp: null, clusterId: 'home' },
+        { id: 'f', databasePublicIp: null, clusterId: 'fra' },
+        { id: 'o', databasePublicIp: IP, clusterId: 'fra' }
+      ]
+    }
+  } as any;
+  const byCluster = (clusterId: string) => (clusterId === 'fra' ? OTHER_IP : IP);
+  assert.deepEqual(await orgIdsOnIp(db, IP, byCluster), ['h', 'o']);
+  assert.deepEqual(await orgIdsOnIp(db, OTHER_IP, byCluster), ['f']);
+});
