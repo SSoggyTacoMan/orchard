@@ -65,3 +65,31 @@ test('engine health is complete for superadmins', async () => {
   assert.equal(result.shards.length, 2);
   assert.equal(result.undelivered, 12);
 });
+
+test('a member cluster being down only shows as stale to people with apps on it', async () => {
+  const mirror: any = {
+    health: async () => ({
+      shards: [
+        { shard: 'pods', cluster: 'home', holder: 'a', stale: false, lastError: null },
+        { shard: 'fra/pods', cluster: 'fra', holder: null, stale: true, lastError: 'down' }
+      ],
+      replicas: [],
+      undelivered: 0
+    })
+  };
+  const placed: Record<string, string[]> = { alice: ['home'], bob: ['home', 'fra'] };
+  const prisma: any = {
+    user: { findFirst: async () => ({ isSuperAdmin: false }) },
+    environment: {
+      findMany: async ({ where }: any) => {
+        const sub = where.project.organization.members.some.user.OR.at(-1).externalAuthId;
+        return (placed[sub] ?? []).map((clusterId) => ({ clusterId }));
+      }
+    }
+  };
+  const controller = new EngineHealthController(mirror, prisma);
+  const alice: any = await controller.health({ user: { sub: 'alice' } });
+  const bob: any = await controller.health({ user: { sub: 'bob' } });
+  assert.equal(alice.shards[0].stale, false);
+  assert.equal(bob.shards[0].stale, true);
+});

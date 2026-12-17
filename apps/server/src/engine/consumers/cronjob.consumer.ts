@@ -17,7 +17,8 @@ import {
   readAppliedSchedule,
   scheduleStateOf
 } from '../../jobs/cronjob-drift';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
+import { ClusterRegistryService } from '../../kubernetes/cluster-registry.service';
+import { readLiveIn } from './live-object';
 import { EngineEventType, EngineRefs } from '../core/informer';
 import { K8S_DELETED_REASON, RemovalPending } from './workload.consumer';
 
@@ -60,7 +61,7 @@ export class CronJobConsumer {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly kubernetes: KubernetesService,
+    private readonly registry: ClusterRegistryService,
     private readonly audit: AuditService,
     private readonly jobs: JobsService,
     private readonly orchestrator: JobsOrchestratorService
@@ -201,36 +202,18 @@ export class CronJobConsumer {
   }
 
   protected async liveCronJob(namespace: string, name: string): Promise<LiveState> {
-    try {
-      this.kubernetes.ensureKubeConfig();
-      await this.kubernetes
-        .kc!.makeApiClient(k8s.BatchV1Api)
-        .readNamespacedCronJob(name, namespace);
-      return 'present';
-    } catch (err: any) {
-      const code = err?.response?.statusCode ?? err?.statusCode;
-      if (code === 404) return 'absent';
-      this.logger.warn(
-        `could not read cronjob ${namespace}/${name} from the apiserver (${code ?? 'no status'}): ${err?.message ?? err}`
-      );
-      return 'unknown';
-    }
+    return readLiveIn(this.registry, namespace, this.logger, (kc) =>
+      kc.makeApiClient(k8s.BatchV1Api).readNamespacedCronJob(name, namespace)
+    );
   }
 
   protected async liveNamespace(namespace: string): Promise<LiveState> {
-    try {
-      this.kubernetes.ensureKubeConfig();
-      const { body } = await this.kubernetes
-        .kc!.makeApiClient(k8s.CoreV1Api)
-        .readNamespace(namespace);
-      if (body?.status?.phase === 'Terminating' || body?.metadata?.deletionTimestamp) {
-        return 'absent';
-      }
-      return 'present';
-    } catch (err: any) {
-      const code = err?.response?.statusCode ?? err?.statusCode;
-      return code === 404 ? 'absent' : 'unknown';
-    }
+    let terminating = false;
+    const state = await readLiveIn(this.registry, namespace, this.logger, async (kc) => {
+      const { body } = await kc.makeApiClient(k8s.CoreV1Api).readNamespace(namespace);
+      terminating = body?.status?.phase === 'Terminating' || !!body?.metadata?.deletionTimestamp;
+    });
+    return state === 'present' && terminating ? 'absent' : state;
   }
 
   private async ownerOf(cronJob: k8s.V1CronJob): Promise<CronJobOwner | null> {

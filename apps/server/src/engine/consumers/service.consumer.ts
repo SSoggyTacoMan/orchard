@@ -3,10 +3,11 @@ import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrgEventsService } from '../../events/org-events.service';
 import { AuditService } from '../../audit/audit.service';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
+import { ClusterScope } from '../clusters';
 import { EngineEventType, EngineObjectKey, EngineRefs } from '../core/informer';
 import { K8S_DELETED_REASON } from './workload.consumer';
-import { LiveState, readLive } from './live-object';
+import { LiveState, readLiveIn } from './live-object';
 
 const PRUNE_GRACE_MS = 2 * 60 * 1000;
 
@@ -117,7 +118,7 @@ export class ServiceConsumer {
     private readonly prisma: PrismaService,
     private readonly orgEvents: OrgEventsService,
     private readonly audit: AuditService,
-    private readonly kubernetes: KubernetesService
+    private readonly registry: ClusterRegistryService
   ) {}
 
   async mapRefs(svc: k8s.V1Service): Promise<EngineRefs | null> {
@@ -250,21 +251,27 @@ export class ServiceConsumer {
     this.emit(row, { service: row.name, adopted: true });
   }
 
-  async pruneStaleRows(seen: EngineObjectKey[]): Promise<void> {
+  async pruneStaleRows(seen: EngineObjectKey[], clusterId: string = HOME_CLUSTER): Promise<void> {
     if (seen.length === 0) {
-      this.logger.warn('skipping service prune: the list pass saw no services');
+      this.logger.warn(`skipping service prune on ${clusterId}: the list pass saw no services`);
       return;
     }
     if (seen.some((key) => key.refs === null)) {
-      this.logger.warn('skipping service prune: some services could not be resolved');
+      this.logger.warn(
+        `skipping service prune on ${clusterId}: some services could not be resolved`
+      );
       return;
     }
     const live = new Set(seen.map((key) => `${key.namespace}/${key.name}`));
-    const candidates = await this.prisma.service.findMany({
-      where: { updatedAt: { lt: this.graceCutoff() } },
-      select: SELECT
-    });
+    const [scope, candidates] = await Promise.all([
+      ClusterScope.load(this.prisma),
+      this.prisma.service.findMany({
+        where: { updatedAt: { lt: this.graceCutoff() } },
+        select: SELECT
+      })
+    ]);
     for (const row of candidates) {
+      if (!scope.owns(clusterId, row.deployment.namespace)) continue;
       if (live.has(`${row.deployment.namespace}/${row.name}`)) continue;
       if (!(await this.workloadExists(row.deploymentId))) continue;
       const state = await this.liveService(row.deployment.namespace, row.name);
@@ -275,7 +282,7 @@ export class ServiceConsumer {
   }
 
   protected async liveService(namespace: string, name: string): Promise<LiveState> {
-    return readLive(this.kubernetes, this.logger, (kc) =>
+    return readLiveIn(this.registry, namespace, this.logger, (kc) =>
       kc.makeApiClient(k8s.CoreV1Api).readNamespacedService(name, namespace)
     );
   }

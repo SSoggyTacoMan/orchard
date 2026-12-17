@@ -1,5 +1,4 @@
 import * as k8s from '@kubernetes/client-node';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
 import { GuardKind, GuardManifest } from './compare';
 
 export interface GuardKey {
@@ -34,11 +33,10 @@ function plain(body: unknown): GuardManifest {
 }
 
 export class K8sGuardCluster implements GuardCluster {
-  constructor(private readonly kubernetes: KubernetesService) {}
+  constructor(private readonly kubeconfig: () => k8s.KubeConfig) {}
 
   private get kc(): k8s.KubeConfig {
-    this.kubernetes.ensureKubeConfig();
-    return this.kubernetes.kc!;
+    return this.kubeconfig();
   }
 
   async read(key: GuardKey): Promise<LiveRead> {

@@ -3,7 +3,8 @@ import { ModuleRef } from '@nestjs/core';
 import { liveDeviceQuantities, sameDevices, storedDevices } from '../../kubernetes/devices';
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../../prisma/prisma.service';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
+import { ClusterRegistryService } from '../../kubernetes/cluster-registry.service';
+import { readLiveIn } from './live-object';
 import { DeploymentsService } from '../../projects/deployments.service';
 import { ENV_HASH_ANNOTATION, envHash, envObservationKey } from '../../kubernetes/env-patch';
 import { OrgEventsService } from '../../events/org-events.service';
@@ -67,7 +68,7 @@ export class WorkloadConsumer implements OnModuleDestroy {
     private readonly orgEvents: OrgEventsService,
     private readonly applyQueue: ApplyQueueService,
     private readonly audit: AuditService,
-    private readonly kubernetes: KubernetesService,
+    private readonly registry: ClusterRegistryService,
     private readonly moduleRef: ModuleRef
   ) {}
 
@@ -552,40 +553,18 @@ export class WorkloadConsumer implements OnModuleDestroy {
   }
 
   protected async liveDeployment(namespace: string, name: string): Promise<LiveState> {
-    return this.liveRead(() =>
-      this.kubernetes.kc!.makeApiClient(k8s.AppsV1Api).readNamespacedDeployment(name, namespace)
+    return readLiveIn(this.registry, namespace, this.logger, (kc) =>
+      kc.makeApiClient(k8s.AppsV1Api).readNamespacedDeployment(name, namespace)
     );
   }
 
   protected async liveNamespace(namespace: string): Promise<LiveState> {
-    try {
-      this.kubernetes.ensureKubeConfig();
-      const { body } = await this.kubernetes
-        .kc!.makeApiClient(k8s.CoreV1Api)
-        .readNamespace(namespace);
-      if (body?.status?.phase === 'Terminating' || body?.metadata?.deletionTimestamp) {
-        return 'absent';
-      }
-      return 'present';
-    } catch (err: any) {
-      const code = err?.response?.statusCode ?? err?.statusCode;
-      return code === 404 ? 'absent' : 'unknown';
-    }
-  }
-
-  private async liveRead(read: () => Promise<unknown>): Promise<LiveState> {
-    try {
-      this.kubernetes.ensureKubeConfig();
-      await read();
-      return 'present';
-    } catch (err: any) {
-      const code = err?.response?.statusCode ?? err?.statusCode;
-      if (code === 404) return 'absent';
-      this.logger.warn(
-        `could not read from the apiserver (${code ?? 'no status'}): ${err?.message ?? err}`
-      );
-      return 'unknown';
-    }
+    let terminating = false;
+    const state = await readLiveIn(this.registry, namespace, this.logger, async (kc) => {
+      const { body } = await kc.makeApiClient(k8s.CoreV1Api).readNamespace(namespace);
+      terminating = body?.status?.phase === 'Terminating' || !!body?.metadata?.deletionTimestamp;
+    });
+    return state === 'present' && terminating ? 'absent' : state;
   }
 
   private scheduleEmit(ctx: Ctx, payload: unknown) {

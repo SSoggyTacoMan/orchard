@@ -23,6 +23,9 @@ import { GuardConsumer } from './consumers/guard.consumer';
 import { EventConsumer, sanitizeEvent } from './consumers/event.consumer';
 import { ScanJobConsumer } from './consumers/scan-job.consumer';
 import { SCAN_LABEL } from '../security/trivy-job';
+import { HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
+import { ClusterBinding, bindResource, namespaceName } from './cluster-binding';
+import { shardLease, shardName } from './clusters';
 
 const ORCHARD_SELECTOR = 'app.kubernetes.io/managed-by=orchard';
 const INGRESS_SELECTOR = 'leaf.dev/managed=true';
@@ -51,6 +54,28 @@ export interface EngineShardDeps {
   scans: ScanJobConsumer;
   cilium: { networkPolicies: boolean; envoyConfigs: boolean };
   namespaceRefs: (namespace: string) => Promise<EngineRefs>;
+  binding: ClusterBinding;
+}
+
+export const HOME_ONLY_SHARDS = new Set(['scans']);
+
+export const CORE_SHARD_NAMES = [
+  'pods',
+  'cnpg',
+  'workloads',
+  'batch',
+  'net',
+  'tenancy',
+  'events',
+  'scans',
+  'storage',
+  'guard'
+] as const;
+
+export function memberShardNames(clusterId: string): string[] {
+  return CORE_SHARD_NAMES.filter((name) => !HOME_ONLY_SHARDS.has(name)).map((name) =>
+    shardName(clusterId, name)
+  );
 }
 
 export { stripSecretData, toListResult } from './core';
@@ -68,8 +93,13 @@ export function registeredEngineShards(): readonly EngineShardBuilder[] {
   return extensionShards;
 }
 
-export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
+export function buildEngineShards(
+  deps: EngineShardDeps,
+  clusterId: string = HOME_CLUSTER
+): EngineShard[] {
   const byNamespace = (obj: any) => deps.namespaceRefs(obj.metadata?.namespace ?? '');
+
+  const guard = () => deps.guard.forCluster(clusterId);
 
   const core = (kc: k8s.KubeConfig) => kc.makeApiClient(k8s.CoreV1Api);
 
@@ -110,8 +140,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
 
   const shards: EngineShard[] = [
     {
-      name: 'pods',
-      lease: 'orchard-mirror-pods',
+      name: shardName(clusterId, 'pods'),
+      lease: shardLease(clusterId, 'pods'),
       resources: [
         {
           kind: 'Pod',
@@ -122,13 +152,13 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
           list: (kc, opts) => listPods(kc, opts, ORCHARD_SELECTOR, OUTSIDE_BUILDERS),
           mapRefs: (obj) => deps.pods.mapRefs(obj),
           onEvent: (type, obj) => deps.pods.onEvent(type, obj),
-          onListComplete: (seen) => deps.pods.pruneStalePods(seen)
+          onListComplete: (seen) => deps.pods.pruneStalePods(seen, clusterId)
         }
       ]
     },
     {
-      name: 'cnpg',
-      lease: 'orchard-mirror-cnpg',
+      name: shardName(clusterId, 'cnpg'),
+      lease: shardLease(clusterId, 'cnpg'),
       resources: [
         {
           kind: 'Pod',
@@ -138,7 +168,7 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
           list: (kc, opts) => listPods(kc, opts, CNPG_POD_SELECTOR),
           mapRefs: (obj) => deps.cnpg.mapPodRefs(obj),
           onEvent: (type, obj) => deps.cnpg.onPodEvent(type, obj),
-          onListComplete: (seen) => deps.cnpg.pruneStalePods(seen)
+          onListComplete: (seen) => deps.cnpg.pruneStalePods(seen, clusterId)
         },
         {
           kind: 'Cluster',
@@ -190,8 +220,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
       ]
     },
     {
-      name: 'workloads',
-      lease: 'orchard-mirror-workloads',
+      name: shardName(clusterId, 'workloads'),
+      lease: shardLease(clusterId, 'workloads'),
       resources: [
         {
           kind: 'Deployment',
@@ -256,8 +286,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
       ]
     },
     {
-      name: 'batch',
-      lease: 'orchard-mirror-batch',
+      name: shardName(clusterId, 'batch'),
+      lease: shardLease(clusterId, 'batch'),
       resources: [
         {
           kind: 'Job',
@@ -277,7 +307,7 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
                 )
             ),
           mapRefs: (obj) => deps.jobs.mapRefs(obj),
-          onEvent: (type, obj) => deps.jobs.onEvent(type, obj)
+          onEvent: (type, obj) => deps.jobs.onEvent(type, obj, clusterId)
         },
         {
           kind: 'CronJob',
@@ -302,8 +332,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
       ]
     },
     {
-      name: 'net',
-      lease: 'orchard-mirror-net',
+      name: shardName(clusterId, 'net'),
+      lease: shardLease(clusterId, 'net'),
       resources: [
         {
           kind: 'Ingress',
@@ -324,7 +354,7 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
             ),
           mapRefs: byNamespace,
           onEvent: (type, obj) => deps.ingresses.onEvent(type, obj),
-          onListComplete: (seen) => deps.ingresses.pruneStaleRows(seen)
+          onListComplete: (seen) => deps.ingresses.pruneStaleRows(seen, clusterId)
         },
         {
           kind: 'Service',
@@ -343,7 +373,7 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
             ),
           mapRefs: async (obj) => (await deps.services.mapRefs(obj)) ?? byNamespace(obj),
           onEvent: (type, obj) => deps.services.onEvent(type, obj),
-          onListComplete: (seen) => deps.services.pruneStaleRows(seen)
+          onListComplete: (seen) => deps.services.pruneStaleRows(seen, clusterId)
         },
         ...(deps.certManager
           ? [
@@ -374,8 +404,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
       ]
     },
     {
-      name: 'tenancy',
-      lease: 'orchard-mirror-tenancy',
+      name: shardName(clusterId, 'tenancy'),
+      lease: shardLease(clusterId, 'tenancy'),
       resources: [
         {
           kind: 'Namespace',
@@ -394,13 +424,13 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
             ),
           mapRefs: (obj) => deps.namespaceRefs(obj.metadata?.name ?? ''),
           onEvent: (type, obj) => deps.namespaces.onEvent(type, obj),
-          onListComplete: (seen) => deps.namespaces.pruneMissing(seen)
+          onListComplete: (seen) => deps.namespaces.pruneMissing(seen, clusterId)
         }
       ]
     },
     {
-      name: 'events',
-      lease: 'orchard-mirror-events',
+      name: shardName(clusterId, 'events'),
+      lease: shardLease(clusterId, 'events'),
       resources: [
         {
           kind: 'Event',
@@ -419,13 +449,13 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
             ),
           mapRefs: byNamespace,
           sanitize: (obj) => sanitizeEvent(obj),
-          onEvent: (type, obj) => deps.events.onEvent(type, obj)
+          onEvent: (type, obj) => deps.events.onEvent(type, obj, clusterId)
         }
       ]
     },
     {
-      name: 'scans',
-      lease: 'orchard-mirror-scans',
+      name: shardName(clusterId, 'scans'),
+      lease: shardLease(clusterId, 'scans'),
       resources: [
         {
           kind: 'Job',
@@ -450,8 +480,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
       ]
     },
     {
-      name: 'storage',
-      lease: 'orchard-mirror-storage',
+      name: shardName(clusterId, 'storage'),
+      lease: shardLease(clusterId, 'storage'),
       resources: [
         {
           kind: 'PersistentVolumeClaim',
@@ -474,8 +504,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
       ]
     },
     {
-      name: 'guard',
-      lease: 'orchard-mirror-guard',
+      name: shardName(clusterId, 'guard'),
+      lease: shardLease(clusterId, 'guard'),
       resources: [
         {
           kind: 'NetworkPolicy',
@@ -495,8 +525,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
                 )
             ),
           mapRefs: byNamespace,
-          onEvent: (type, obj) => deps.guard.onEvent('NetworkPolicy', type, obj),
-          onListComplete: (seen) => deps.guard.sweep('NetworkPolicy', seen)
+          onEvent: (type, obj) => guard().onEvent('NetworkPolicy', type, obj),
+          onListComplete: (seen) => guard().sweep('NetworkPolicy', seen)
         },
         ...(deps.cilium.networkPolicies
           ? [
@@ -507,8 +537,8 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
                 labelSelector: CILIUM_POLICY_SELECTOR,
                 list: listCilium('ciliumnetworkpolicies', CILIUM_POLICY_SELECTOR),
                 mapRefs: byNamespace,
-                onEvent: (type, obj) => deps.guard.onEvent('CiliumNetworkPolicy', type, obj),
-                onListComplete: (seen) => deps.guard.sweep('CiliumNetworkPolicy', seen)
+                onEvent: (type, obj) => guard().onEvent('CiliumNetworkPolicy', type, obj),
+                onListComplete: (seen) => guard().sweep('CiliumNetworkPolicy', seen)
               } satisfies EngineResource
             ]
           : []),
@@ -521,7 +551,7 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
                 labelSelector: BASIC_AUTH_SELECTOR,
                 list: listCilium('ciliumenvoyconfigs', BASIC_AUTH_SELECTOR),
                 mapRefs: byNamespace,
-                onEvent: (type, obj) => deps.guard.onEvent('CiliumEnvoyConfig', type, obj)
+                onEvent: (type, obj) => guard().onEvent('CiliumEnvoyConfig', type, obj)
               } satisfies EngineResource
             ]
           : [])
@@ -529,5 +559,21 @@ export function buildEngineShards(deps: EngineShardDeps): EngineShard[] {
     }
   ];
 
-  return shards;
+  return shards
+    .filter(
+      (shard) =>
+        clusterId === HOME_CLUSTER ||
+        ![...HOME_ONLY_SHARDS].some((name) => shard.name === shardName(clusterId, name))
+    )
+    .map((shard) => ({
+      ...shard,
+      resources: shard.resources.map((resource) =>
+        bindResource(
+          resource,
+          clusterId,
+          deps.binding,
+          resource.kind === 'Namespace' ? namespaceName : undefined
+        )
+      )
+    }));
 }

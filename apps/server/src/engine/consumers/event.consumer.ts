@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../../prisma/prisma.service';
+import { HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
 import { EngineEventType } from '../core/informer';
 
 export type ClusterEventKind =
@@ -115,15 +116,21 @@ export class EventConsumer {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  async onEvent(type: EngineEventType, ev: k8s.CoreV1Event): Promise<void> {
+  async onEvent(
+    type: EngineEventType,
+    ev: k8s.CoreV1Event,
+    clusterId: string = HOME_CLUSTER
+  ): Promise<void> {
     if (type === 'delete') return;
     const classified = classifyEvent(ev);
     if (!classified) return;
+    if (classified.namespace !== ev.metadata?.namespace) return;
     const deploymentId = await this.resolveDeployment(classified.namespace, classified.objectName);
     if (!deploymentId) return;
+    const key = clusterId === HOME_CLUSTER ? classified.key : `${clusterId}:${classified.key}`;
     await this.prisma.clusterEvent.upsert({
-      where: { key: classified.key },
-      create: { ...classified, deploymentId },
+      where: { key },
+      create: { ...classified, key, deploymentId },
       update: {
         count: classified.count,
         lastAt: classified.lastAt,

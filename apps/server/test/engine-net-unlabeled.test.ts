@@ -20,10 +20,20 @@ function ingressRow(id: string, name: string, path = '/') {
   };
 }
 
+type Placement = { namespace: string; clusterId: string }[];
+
+const placed = (environments: Placement) => ({
+  findMany: async ({ where }: any) =>
+    environments.filter(
+      (e) => where?.clusterId?.not === undefined || e.clusterId !== where.clusterId.not
+    )
+});
+
 function buildIngress(
   rows: ReturnType<typeof ingressRow>[],
   live: Record<string, Live>,
-  observed?: string[]
+  observed?: string[],
+  environments: Placement = []
 ) {
   const deleted: string[] = [];
   const audits: any[] = [];
@@ -39,7 +49,8 @@ function buildIngress(
       delete: async ({ where }: any) => {
         deleted.push(where.id);
       }
-    }
+    },
+    environment: placed(environments)
   };
   const consumer = new IngressConsumer(
     prisma as any,
@@ -134,7 +145,11 @@ function serviceRow(name: string) {
   };
 }
 
-function buildService(rows: ReturnType<typeof serviceRow>[], live: Record<string, Live>) {
+function buildService(
+  rows: ReturnType<typeof serviceRow>[],
+  live: Record<string, Live>,
+  environments: Placement = []
+) {
   const deleted: string[] = [];
   const prisma = {
     service: {
@@ -144,7 +159,8 @@ function buildService(rows: ReturnType<typeof serviceRow>[], live: Record<string
         deleted.push(where.id);
       }
     },
-    k8sWorkload: { findUnique: async () => ({ deploymentId: 'd1' }) }
+    k8sWorkload: { findUnique: async () => ({ deploymentId: 'd1' }) },
+    environment: placed(environments)
   };
   const consumer = new ServiceConsumer(
     prisma as any,
@@ -184,4 +200,38 @@ test('the service list prune only drops services the apiserver says are gone', a
   );
   await consumer.pruneStaleRows([{ namespace: 'acme', name: 'seen', refs: {} }]);
   assert.deepEqual(deleted, ['s-gone']);
+});
+
+test('a list from a member cluster never prunes ingress rows that live on home', async () => {
+  const { consumer, deleted, reads } = buildIngress(
+    [ingressRow('i1', 'web'), { ...ingressRow('i2', 'api'), namespace: 'globex' }],
+    {},
+    undefined,
+    [{ namespace: 'globex', clusterId: 'fra' }]
+  );
+  const seen = [{ namespace: 'globex', name: 'other', refs: {} }];
+  await consumer.pruneStaleRows(seen, 'fra');
+  assert.deepEqual(deleted, ['i2']);
+  assert.deepEqual(reads, ['globex/api']);
+});
+
+test('a list from home never prunes ingress rows that live on a member cluster', async () => {
+  const { consumer, deleted } = buildIngress(
+    [ingressRow('i1', 'web'), { ...ingressRow('i2', 'api'), namespace: 'globex' }],
+    {},
+    undefined,
+    [{ namespace: 'globex', clusterId: 'fra' }]
+  );
+  await consumer.pruneStaleRows([{ namespace: 'acme', name: 'other', refs: {} }], 'home');
+  assert.deepEqual(deleted, ['i1']);
+});
+
+test('a service list from a member cluster leaves home services alone', async () => {
+  const { consumer, deleted } = buildService([serviceRow('web')], {}, [
+    { namespace: 'globex', clusterId: 'fra' }
+  ]);
+  await consumer.pruneStaleRows([{ namespace: 'globex', name: 'x', refs: {} }], 'fra');
+  assert.deepEqual(deleted, []);
+  await consumer.pruneStaleRows([{ namespace: 'acme', name: 'x', refs: {} }], 'home');
+  assert.deepEqual(deleted, ['s-web']);
 });

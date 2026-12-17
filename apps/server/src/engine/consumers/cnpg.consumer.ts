@@ -1,7 +1,10 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import * as k8s from '@kubernetes/client-node';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
+import { ClusterScope, namespaceClusterSql, shardName } from '../clusters';
 import { OrgEventsService } from '../../events/org-events.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { EngineEventType, EngineObjectKey, EngineRefs } from '../core/informer';
@@ -138,9 +141,11 @@ export class CnpgConsumer implements OnModuleDestroy {
     this.pending.clear();
   }
 
-  async pruneStalePods(seen: EngineObjectKey[]): Promise<void> {
+  async pruneStalePods(seen: EngineObjectKey[], clusterId: string = HOME_CLUSTER): Promise<void> {
     if (seen.some((s) => s.refs === null)) {
-      this.logger.warn('skipping database pod prune: this pass could not resolve every pod');
+      this.logger.warn(
+        `skipping database pod prune on ${clusterId}: this pass could not resolve every pod`
+      );
       return;
     }
     const liveIds: string[] = [];
@@ -159,10 +164,17 @@ export class CnpgConsumer implements OnModuleDestroy {
           AS live("database_id", "name")
         WHERE live."database_id" = p."database_id" AND live."name" = p."name"
       )
+      AND EXISTS (
+        SELECT 1 FROM "databases" AS d
+        WHERE d."id" = p."database_id"
+          AND ${namespaceClusterSql(Prisma.sql`d."namespace"`)} = ${clusterId}
+      )
       RETURNING p."database_id"
     `;
     if (removed.length === 0) return;
-    this.logger.log(`pruned ${removed.length} stale database pod rows not present in the cluster`);
+    this.logger.log(
+      `pruned ${removed.length} stale database pod rows not present in cluster ${clusterId}`
+    );
     for (const databaseId of new Set(removed.map((r) => r.database_id))) {
       await this.reconcileCrashState(databaseId);
     }
@@ -483,10 +495,17 @@ export class CnpgConsumer implements OnModuleDestroy {
     }
   }
 
-  async rebuildPodRows(): Promise<{ synced: number; changed: number }> {
+  async rebuildPodRows(
+    clusterId: string = HOME_CLUSTER
+  ): Promise<{ synced: number; changed: number }> {
     if (this.stopped) return { synced: 0, changed: 0 };
     const objects = await this.prisma.k8sObject.findMany({
-      where: { shard: 'cnpg', kind: 'Pod', databaseId: { not: null } },
+      where: {
+        clusterId,
+        shard: shardName(clusterId, 'cnpg'),
+        kind: 'Pod',
+        databaseId: { not: null }
+      },
       select: { databaseId: true, manifest: true }
     });
     const touched = new Set<string>();
@@ -510,14 +529,18 @@ export class CnpgConsumer implements OnModuleDestroy {
     return { synced, changed: touched.size };
   }
 
-  async sweepVolumes(): Promise<{ sampled: number; guarded: number } | null> {
+  async sweepVolumes(
+    clusterId: string = HOME_CLUSTER
+  ): Promise<{ sampled: number; guarded: number } | null> {
     if (this.stopped) return null;
-    const { usage, nodesFailed } = await this.cnpg.listVolumeUsage();
+    const { usage, nodesFailed } = await this.cnpg.listVolumeUsage(clusterId);
     if (usage.size === 0) {
-      if (nodesFailed > 0) this.logger.warn('volume sweep skipped: no node answered');
+      if (nodesFailed > 0)
+        this.logger.warn(`volume sweep on ${clusterId} skipped: no node answered`);
       return null;
     }
-    const databases = await this.prisma.database.findMany({
+    const scope = await ClusterScope.load(this.prisma);
+    const everywhere = await this.prisma.database.findMany({
       where: { mode: 'cnpg', namespace: { not: null }, clusterName: { not: null } },
       select: {
         id: true,
@@ -532,8 +555,14 @@ export class CnpgConsumer implements OnModuleDestroy {
         project: { select: { organizationId: true } }
       }
     });
+    const databases = everywhere.filter((db) => scope.owns(clusterId, db.namespace));
     const clusters = await this.prisma.k8sObject.findMany({
-      where: { shard: 'cnpg', kind: 'Cluster', databaseId: { in: databases.map((d) => d.id) } },
+      where: {
+        clusterId,
+        shard: shardName(clusterId, 'cnpg'),
+        kind: 'Cluster',
+        databaseId: { in: databases.map((d) => d.id) }
+      },
       select: { databaseId: true, manifest: true }
     });
     const guardOn = new Map<string, boolean>();
@@ -630,10 +659,12 @@ export class CnpgConsumer implements OnModuleDestroy {
     }
   }
 
-  async sampleAllStats(): Promise<void> {
+  async sampleAllStats(clusterIds: string[] = [HOME_CLUSTER]): Promise<void> {
     if (this.stopped) return;
     try {
-      const primaries = await this.prisma.databasePod.findMany({
+      const scope = await ClusterScope.load(this.prisma);
+      const reachable = new Set(clusterIds);
+      const sampled = await this.prisma.databasePod.findMany({
         where: { currentPrimary: true, ready: true },
         select: {
           name: true,
@@ -648,6 +679,9 @@ export class CnpgConsumer implements OnModuleDestroy {
           }
         }
       });
+      const primaries = sampled.filter(
+        (p) => p.database.namespace && reachable.has(scope.clusterOf(p.database.namespace))
+      );
       const fromMetrics = await this.statsFromMetrics(
         primaries
           .filter((p) => p.database.namespace)

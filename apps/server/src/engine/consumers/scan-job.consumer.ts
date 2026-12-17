@@ -1,10 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../../prisma/prisma.service';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
+import { ClusterRegistryService } from '../../kubernetes/cluster-registry.service';
 import { SCAN_LABEL, scanJobFailure } from '../../security/trivy-job';
 import { EngineEventType, EngineRefs } from '../core/informer';
-import { readLive } from './live-object';
+import { readLiveIn } from './live-object';
 
 @Injectable()
 export class ScanJobConsumer {
@@ -12,7 +12,7 @@ export class ScanJobConsumer {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly kubernetes: KubernetesService
+    private readonly registry: ClusterRegistryService
   ) {}
 
   async mapRefs(): Promise<EngineRefs> {
@@ -27,7 +27,7 @@ export class ScanJobConsumer {
 
     let error: string | null;
     if (type === 'delete') {
-      const state = await readLive(this.kubernetes, this.logger, (kc) =>
+      const state = await readLiveIn(this.registry, namespace, this.logger, (kc) =>
         kc.makeApiClient(k8s.BatchV1Api).readNamespacedJob(name, namespace)
       );
       if (state === 'present') return;

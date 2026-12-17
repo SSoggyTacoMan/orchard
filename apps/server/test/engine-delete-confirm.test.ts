@@ -3,18 +3,24 @@ import assert from 'node:assert/strict';
 import { JobConsumer } from '../src/engine/consumers/job.consumer';
 import { CnpgConsumer } from '../src/engine/consumers/cnpg.consumer';
 
+const JOB_ID = '11111111-1111-4111-8111-111111111111';
+
 const k8sJob = {
   metadata: {
     uid: 'u1',
     name: 'ojr-1',
     namespace: 'acme',
-    labels: { 'orchard/job-id': 'j1', 'orchard/run-id': 'r1' }
+    labels: { 'orchard/job-id': '11111111-1111-4111-8111-111111111111', 'orchard/run-id': 'r1' }
   }
 } as any;
 
 function jobHarness(live: 'present' | 'absent' | 'unknown') {
   const writes: any[] = [];
   const prisma = {
+    job: {
+      findUnique: async ({ where }: any) =>
+        where.id === JOB_ID ? { project: { namespace: 'acme' }, environment: null } : null
+    },
     jobRunStep: {
       findUnique: async () => ({
         runId: 'r1',
@@ -22,7 +28,7 @@ function jobHarness(live: 'present' | 'absent' | 'unknown') {
         status: 'running',
         run: {
           status: 'running',
-          jobId: 'j1',
+          jobId: '11111111-1111-4111-8111-111111111111',
           job: { project: { id: 'p1', namespace: 'acme', organizationId: 'o1' } }
         }
       }),
@@ -33,7 +39,13 @@ function jobHarness(live: 'present' | 'absent' | 'unknown') {
     }
   };
   const orchestrator = { finishRun: async (...args: any[]) => writes.push(args) };
-  const consumer = new JobConsumer(prisma as any, orchestrator as any, {} as any);
+  const consumer = new JobConsumer(
+    prisma as any,
+    orchestrator as any,
+    {
+      clusterOf: async () => 'home'
+    } as any
+  );
   (consumer as any).liveJob = async () => live;
   return { consumer, writes };
 }

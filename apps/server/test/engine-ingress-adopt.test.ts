@@ -315,6 +315,7 @@ function build(opts: {
   building?: number;
   pendingApply?: number;
   taken?: boolean;
+  cluster?: string;
 }) {
   const updates: { id: string; data: any }[] = [];
   const deleted: string[] = [];
@@ -352,7 +353,7 @@ function build(opts: {
   const consumer = new IngressConsumer(
     prisma as any,
     { log: async (entry: any) => audits.push(entry) } as any,
-    {} as any,
+    { clusterOf: async () => opts.cluster ?? 'home' } as any,
     { emit: (e: any) => emitted.push(e) } as any
   );
   (consumer as any).confirmAfterMs = 0;
@@ -452,4 +453,17 @@ test('an ingress orchard has no rows for is ignored', async () => {
   const { consumer, updates } = build({ rows: [] });
   await consumer.onEvent('update', written([row()]));
   assert.deepEqual(updates, []);
+});
+
+test('a host edited on a member cluster is never adopted', async () => {
+  const rows = [stored()];
+  const { consumer, updates } = build({ rows, cluster: 'fra' });
+  const obj = edit(written(rows), (o) => {
+    o.spec.rules[0].host = 'app.example.com';
+  });
+  await consumer.onEvent('update', obj);
+  assert.deepEqual(
+    updates.filter((u) => 'host' in u.data),
+    []
+  );
 });

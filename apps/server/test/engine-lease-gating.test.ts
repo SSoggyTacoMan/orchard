@@ -24,7 +24,11 @@ class FakeElector extends EventEmitter {
   start() {
     this.started += 1;
   }
-  async stop() {}
+  stopped = 0;
+  async stop() {
+    this.stopped += 1;
+    this.set(false);
+  }
   async resign() {
     this.resigned += 1;
     this.set(false);
@@ -46,6 +50,7 @@ type Opts = {
   otherReplicas?: string[];
   presenceRows?: () => PresenceRow[];
   guardHolder?: () => string | null;
+  members?: Record<string, { kc: boolean; pinned?: string | null; uid?: string; status?: string }>;
 };
 
 function harness(opts: Opts = {}) {
@@ -143,21 +148,73 @@ function harness(opts: Opts = {}) {
   );
   const kc = { makeApiClient: (_cls: unknown) => api } as unknown as k8s.KubeConfig;
   const kubernetes = { kc: opts.kc === false ? null : kc, isCiliumAvailable: async () => false };
-  const consumer = (name: string) =>
+  const memberKcs = new Map<string, k8s.KubeConfig>();
+  const memberKc = (id: string): k8s.KubeConfig => {
+    let made = memberKcs.get(id);
+    if (!made) {
+      const memberApi = new Proxy(
+        {},
+        {
+          get: (_t, method: string) => async () => {
+            calls.k8s.push(`${id}:${method}`);
+            if (method === 'readNamespace') {
+              return { body: { metadata: { uid: opts.members?.[id]?.uid ?? `${id}-uid` } } };
+            }
+            throw Object.assign(new Error('not found'), { response: { statusCode: 404 } });
+          }
+        }
+      );
+      made = { makeApiClient: () => memberApi } as unknown as k8s.KubeConfig;
+      memberKcs.set(id, made);
+    }
+    return made;
+  };
+  const registry = {
+    ready: true,
+    ids: () => ['home', ...Object.keys(opts.members ?? {})],
+    memberIds: () => Object.keys(opts.members ?? {}),
+    has: (id: string) => id === 'home' || Boolean(opts.members?.[id]),
+    name: (id: string) => id,
+    status: (id: string) => opts.members?.[id]?.status ?? 'ready',
+    kc: (id: string) =>
+      id === 'home' ? kubernetes.kc : opts.members?.[id]?.kc ? memberKc(id) : null,
+    clusterOf: async () => 'home'
+  };
+  prisma.cluster = {
+    findUnique: async ({ where }: any) => {
+      const member = opts.members?.[where.id];
+      if (!member) return null;
+      return { kubeSystemUid: member.pinned === undefined ? `${where.id}-uid` : member.pinned };
+    }
+  };
+  prisma.k8sObject = { findFirst: async () => null };
+  prisma.$queryRaw = async () => [{ count: 0n }];
+  const consumer = (name: string): any =>
     new Proxy(
       {},
       {
-        get:
-          (_t, method: string) =>
-          async (...args: any[]) => {
-            calls.consumer.push(`${name}.${method}`);
-            calls.consumerArgs.push({ call: `${name}.${method}`, args });
-          }
+        get: (_t, method: string) =>
+          method === 'forCluster'
+            ? (id: string) => {
+                calls.consumer.push(`${name}.forCluster`);
+                calls.consumerArgs.push({ call: `${name}.forCluster`, args: [id] });
+                return consumer(`${name}@${id}`);
+              }
+            : method === 'dropCluster'
+              ? (id: string) => {
+                  calls.consumer.push(`${name}.dropCluster`);
+                  calls.consumerArgs.push({ call: `${name}.dropCluster`, args: [id] });
+                }
+              : async (...args: any[]) => {
+                  calls.consumer.push(`${name}.${method}`);
+                  calls.consumerArgs.push({ call: `${name}.${method}`, args });
+                }
       }
     );
   const orgEvents = { watchedOrgIds: () => [], emitLocal: () => {} };
   const svc = new EngineService(
     kubernetes as any,
+    registry as any,
     prisma,
     lease as any,
     orgEvents as any,
@@ -594,4 +651,107 @@ test('acquiring the global leader lease notifies the guard consumer and runs a p
   assert.ok(calls.consumer.includes('guard.onLeaderAcquired'));
   assert.ok(calls.consumer.includes('guard.checkTenantPolicies'));
   await svc.onModuleDestroy();
+});
+
+test('a pinned member cluster gets its own shard set beside home, without the home-only ones', async () => {
+  const { svc, calls, electors } = await booted({ members: { fra: { kc: true } } });
+  const leases = [...electors.keys()];
+  for (const name of [
+    'pods',
+    'cnpg',
+    'workloads',
+    'batch',
+    'net',
+    'tenancy',
+    'events',
+    'storage',
+    'guard'
+  ]) {
+    assert.ok(leases.includes(`orchard-mirror-${name}`), name);
+    assert.ok(leases.includes(`orchard-mirror-fra-${name}`), `fra ${name}`);
+  }
+  assert.ok(leases.includes('orchard-mirror-scans'));
+  assert.ok(!leases.includes('orchard-mirror-fra-scans'));
+  const runtimes: Map<string, any> = (svc as any).shards;
+  assert.equal(runtimes.get('fra/pods').clusterId, 'fra');
+  assert.equal(runtimes.get('pods').clusterId, 'home');
+  assert.equal(electors.get('orchard-mirror-fra-pods')!.started, 1);
+  assert.ok(calls.k8s.includes('fra:readNamespace'));
+  await svc.onModuleDestroy();
+});
+
+test('a member answering with another identity is refused and reported, never wiped', async () => {
+  const { svc, electors, calls } = await booted({
+    members: { fra: { kc: true, pinned: 'pinned-uid', uid: 'someone-else' } }
+  });
+  assert.ok(![...electors.keys()].some((name) => name.includes('-fra-')));
+  assert.equal(calls.transactions, 1);
+  const { shards } = await svc.health();
+  const fra = shards.filter((s) => s.cluster === 'fra');
+  assert.ok(fra.length > 0);
+  for (const shard of fra) {
+    assert.equal(shard.healthy, false);
+    assert.equal(shard.stale, true);
+    assert.match(shard.lastError ?? '', /cluster fra/);
+  }
+  assert.ok(shards.filter((s) => s.cluster === 'home').every((s) => !s.lastError));
+  await svc.onModuleDestroy();
+});
+
+test('a member with no pinned identity is not mirrored', async () => {
+  const { svc, electors } = await booted({ members: { fra: { kc: true, pinned: null } } });
+  assert.ok(![...electors.keys()].some((name) => name.includes('-fra-')));
+  await svc.onModuleDestroy();
+});
+
+test('a member that appears later is picked up on the balance tick', async () => {
+  const h = await booted();
+  const before = h.electors.size;
+  h.opts.members = { fra: { kc: true } };
+  await (h.svc as any).balance();
+  assert.ok(h.electors.size > before);
+  assert.equal(h.electors.get('orchard-mirror-fra-guard')!.started, 1);
+  await h.svc.onModuleDestroy();
+});
+
+test('a member that becomes unusable has its shards stopped and drops out of the cap', async () => {
+  const h = await booted({ members: { fra: { kc: true } }, otherReplicas: ['replica-b'] });
+  const runtimes: Map<string, any> = (h.svc as any).shards;
+  const fraPods = h.electors.get('orchard-mirror-fra-pods')!;
+  fraPods.set(true);
+  await flush();
+  const capBefore = (h.svc as any).shardCap();
+  h.opts.members!.fra.kc = false;
+  h.opts.members!.fra.status = 'mismatch';
+  await (h.svc as any).balance();
+  await flush();
+  assert.equal(fraPods.isHolder(), false);
+  assert.ok(fraPods.stopped > 0);
+  assert.equal(runtimes.get('fra/pods').parked, true);
+  assert.deepEqual(runtimes.get('fra/pods').informers, []);
+  assert.equal(fraPods.opts.shouldAcquire(), false);
+  assert.ok((h.svc as any).shardCap() < capBefore);
+  assert.ok(h.calls.consumer.includes('guard.dropCluster'));
+  const { shards } = await h.svc.health();
+  const parked = shards.find((s) => s.shard === 'fra/pods')!;
+  assert.equal(parked.healthy, false);
+  assert.match(parked.lastError ?? '', /cluster fra is mismatch/);
+  await h.svc.onModuleDestroy();
+});
+
+test('leader sweeps run once per mirrored cluster with that cluster', async () => {
+  const h = await booted({ members: { fra: { kc: true } }, globalLeader: true });
+  h.calls.consumerArgs.length = 0;
+  await (h.svc as any).rebuildPodRows();
+  await (h.svc as any).sweepVolumes();
+  await (h.svc as any).sampleDatabaseStats();
+  await (h.svc as any).checkTenantPolicies();
+  const args = (call: string) =>
+    h.calls.consumerArgs.filter((c) => c.call === call).map((c) => c.args[0]);
+  assert.deepEqual(args('cnpg.rebuildPodRows'), ['home', 'fra']);
+  assert.deepEqual(args('cnpg.sweepVolumes'), ['home', 'fra']);
+  assert.deepEqual(args('cnpg.sampleAllStats'), [['home', 'fra']]);
+  assert.equal(args('guard.checkTenantPolicies').length, 1);
+  assert.equal(args('guard@fra.checkTenantPolicies').length, 1);
+  await h.svc.onModuleDestroy();
 });

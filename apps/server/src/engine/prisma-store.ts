@@ -1,8 +1,12 @@
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import { EngineRefs, EngineRow, EngineStore, StoredRow, Tombstone } from './core/store';
+import { HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
+import { namespaceClusterSql, shardClusterSql } from './clusters';
 
 export const CLUSTER_IDENTITY_NAMESPACE = 'kube-system';
+
+const PRESENCE_LIKE = 'replica:%';
 
 const REF_COLUMNS = ['deploymentId', 'projectId', 'databaseId', 'jobId'] as const;
 
@@ -13,7 +17,10 @@ function refsOf(row: Record<(typeof REF_COLUMNS)[number], string | null>): Engin
 }
 
 export class PrismaEngineStore implements EngineStore {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    readonly clusterId: string = HOME_CLUSTER
+  ) {}
 
   async listStart(): Promise<string> {
     const rows = await this.prisma.$queryRaw<{ ts: string }[]>`
@@ -31,13 +38,14 @@ export class PrismaEngineStore implements EngineStore {
       FROM "k8s_objects" AS o
       JOIN unnest(${uids}::varchar[], ${versions}::varchar[]) AS v("uid", "rv")
         ON o."uid" = v."uid" AND o."resource_version" = v."rv"
+      WHERE o."cluster_id" = ${this.clusterId}
     `;
     return new Set(rows.map((r) => r.uid));
   }
 
   async load(shard: string, kind: string): Promise<StoredRow[]> {
     const rows = await this.prisma.k8sObject.findMany({
-      where: { shard, kind },
+      where: { shard, kind, clusterId: this.clusterId },
       select: {
         uid: true,
         resourceVersion: true,
@@ -60,6 +68,7 @@ export class PrismaEngineStore implements EngineStore {
     if (rows.length === 0) return;
     const cutoff = since ? Prisma.sql`${since}::timestamp` : Prisma.sql`'infinity'::timestamp`;
     const ref = (r: EngineRow, key: (typeof REF_COLUMNS)[number]) => r.refs[key] ?? null;
+    const cluster = this.clusterId;
     // `k8s_objects` is keyed by uid but also carries a unique index on the
     // natural key. Deleting a resource and recreating it under the same name
     // yields a new uid for the same natural key, so the upsert-by-uid alone
@@ -74,7 +83,7 @@ export class PrismaEngineStore implements EngineStore {
     const values = Prisma.join(
       rows.map(
         (r) => Prisma.sql`(
-          ${r.uid}::varchar, ${r.apiVersion}::varchar, ${r.kind}::varchar, ${r.namespace}::varchar,
+          ${r.uid}::varchar, ${cluster}::varchar, ${r.apiVersion}::varchar, ${r.kind}::varchar, ${r.namespace}::varchar,
           ${r.name}::varchar, ${r.resourceVersion}::varchar, ${r.derivedVersion}::varchar,
           ${r.shard}::varchar,
           ${JSON.stringify(r.manifest)}::jsonb, ${ref(r, 'deploymentId')}::uuid,
@@ -89,7 +98,8 @@ export class PrismaEngineStore implements EngineStore {
       this.prisma.$executeRaw`
         DELETE FROM "k8s_objects" AS o
         USING (VALUES ${naturalKeys}) AS v("kind", "namespace", "name", "api_version", "uid")
-        WHERE o."kind" = v."kind"
+        WHERE o."cluster_id" = ${cluster}
+          AND o."kind" = v."kind"
           AND o."namespace" = v."namespace"
           AND o."name" = v."name"
           AND o."api_version" = v."api_version"
@@ -98,13 +108,13 @@ export class PrismaEngineStore implements EngineStore {
       `,
       this.prisma.$executeRaw`
         INSERT INTO "k8s_objects" (
-          "uid", "api_version", "kind", "namespace", "name", "resource_version",
+          "uid", "cluster_id", "api_version", "kind", "namespace", "name", "resource_version",
           "derived_version", "shard",
           "manifest", "deployment_id", "project_id", "database_id", "job_id", "synced_at"
         )
         SELECT v.*
         FROM (VALUES ${values}) AS v(
-          "uid", "api_version", "kind", "namespace", "name", "resource_version",
+          "uid", "cluster_id", "api_version", "kind", "namespace", "name", "resource_version",
           "derived_version", "shard",
           "manifest", "deployment_id", "project_id", "database_id", "job_id", "synced_at"
         )
@@ -114,7 +124,8 @@ export class PrismaEngineStore implements EngineStore {
         )
         AND NOT EXISTS (
           SELECT 1 FROM "k8s_objects" AS o
-          WHERE o."kind" = v."kind"
+          WHERE o."cluster_id" = v."cluster_id"
+            AND o."kind" = v."kind"
             AND o."namespace" = v."namespace"
             AND o."name" = v."name"
             AND o."api_version" = v."api_version"
@@ -135,10 +146,12 @@ export class PrismaEngineStore implements EngineStore {
           "job_id" = EXCLUDED."job_id",
           "synced_at" = EXCLUDED."synced_at"
         WHERE "k8s_objects"."synced_at" < ${cutoff}
+          AND "k8s_objects"."cluster_id" = EXCLUDED."cluster_id"
       `,
       this.prisma.$executeRaw`
         DELETE FROM "k8s_object_tombstones"
         WHERE "uid" = ANY(${uids}::varchar[]) AND "buried_at" < ${cutoff}
+          AND ${this.ownShard()}
       `
     ]);
   }
@@ -158,6 +171,7 @@ export class PrismaEngineStore implements EngineStore {
       FROM unnest(${uids}::varchar[], ${versions}::varchar[], ${marks}::varchar[])
         AS v("uid", "rv", "mark")
       WHERE o."uid" = v."uid" AND o."resource_version" = v."rv"
+        AND o."cluster_id" = ${this.clusterId}
     `;
   }
 
@@ -181,6 +195,7 @@ export class PrismaEngineStore implements EngineStore {
           (NOW() AT TIME ZONE 'UTC')
         )
         ON CONFLICT ("uid") DO UPDATE SET "manifest" = EXCLUDED."manifest"
+        WHERE "k8s_object_tombstones"."shard" = EXCLUDED."shard"
       `,
       remove
     ]);
@@ -248,25 +263,61 @@ export class PrismaEngineStore implements EngineStore {
   }
 
   async forget(uid: string): Promise<void> {
-    await this.prisma.$executeRaw`DELETE FROM "k8s_object_tombstones" WHERE "uid" = ${uid}`;
+    await this.prisma.$executeRaw`
+      DELETE FROM "k8s_object_tombstones" WHERE "uid" = ${uid} AND ${this.ownShard()}
+    `;
+  }
+
+  private ownShard(): Prisma.Sql {
+    return Prisma.sql`${shardClusterSql(Prisma.sql`"shard"`)} = ${this.clusterId}`;
+  }
+
+  async mirroredIdentity(): Promise<string | null> {
+    const row = await this.prisma.k8sObject.findFirst({
+      where: {
+        clusterId: this.clusterId,
+        kind: 'Namespace',
+        apiVersion: 'v1',
+        namespace: '',
+        name: CLUSTER_IDENTITY_NAMESPACE
+      },
+      select: { uid: true }
+    });
+    return row?.uid ?? null;
   }
 
   async dropForeignMirror(clusterUid: string): Promise<boolean> {
+    if (this.clusterId !== HOME_CLUSTER) {
+      throw new Error(`only the home mirror is ever discarded, not ${this.clusterId}`);
+    }
+    const home = this.clusterId;
     return this.prisma.$transaction(
       async (tx) => {
         const foreign = await tx.$executeRaw`
           DELETE FROM "k8s_objects"
-          WHERE "kind" = 'Namespace'
+          WHERE "cluster_id" = ${home}
+            AND "kind" = 'Namespace'
             AND "api_version" = 'v1'
             AND "namespace" = ''
             AND "name" = ${CLUSTER_IDENTITY_NAMESPACE}
             AND "uid" <> ${clusterUid}
         `;
         if (foreign === 0) return false;
-        await tx.k8sObject.deleteMany({});
-        await tx.k8sObjectTombstone.deleteMany({});
-        await tx.k8sWorkload.deleteMany({});
-        await tx.k8sMirrorHeartbeat.deleteMany({});
+        await tx.k8sObject.deleteMany({ where: { clusterId: home } });
+        await tx.$executeRaw`
+          DELETE FROM "k8s_object_tombstones"
+          WHERE ${shardClusterSql(Prisma.sql`"shard"`)} = ${home}
+        `;
+        await tx.$executeRaw`
+          DELETE FROM "k8s_workloads" AS w
+          USING "deployments" AS d
+          WHERE w."deployment_id" = d."id"
+            AND ${namespaceClusterSql(Prisma.sql`d."namespace"`)} = ${home}
+        `;
+        await tx.$executeRaw`
+          DELETE FROM "k8s_mirror_heartbeats"
+          WHERE strpos("shard", '/') = 0 AND "shard" NOT LIKE ${PRESENCE_LIKE}
+        `;
         return true;
       },
       { timeout: 120_000 }
@@ -276,6 +327,7 @@ export class PrismaEngineStore implements EngineStore {
 
 export async function observedInMirror(
   prisma: PrismaService,
+  clusterId: string,
   kind: string,
   keys: { namespace: string; name: string }[]
 ): Promise<Set<string>> {
@@ -287,14 +339,14 @@ export async function observedInMirror(
     FROM "k8s_objects" AS o
     JOIN unnest(${namespaces}::varchar[], ${names}::varchar[]) AS k("namespace", "name")
       ON o."namespace" = k."namespace" AND o."name" = k."name"
-    WHERE o."kind" = ${kind}
+    WHERE o."kind" = ${kind} AND o."cluster_id" = ${clusterId}
     UNION
     SELECT k."namespace", k."name"
     FROM "k8s_object_tombstones" AS t
     JOIN unnest(${namespaces}::varchar[], ${names}::varchar[]) AS k("namespace", "name")
       ON coalesce(t."manifest"->'metadata'->>'namespace', '') = k."namespace"
       AND t."manifest"->'metadata'->>'name' = k."name"
-    WHERE t."kind" = ${kind}
+    WHERE t."kind" = ${kind} AND ${shardClusterSql(Prisma.sql`t."shard"`)} = ${clusterId}
   `;
   return new Set(rows.map((r) => `${r.namespace}/${r.name}`));
 }

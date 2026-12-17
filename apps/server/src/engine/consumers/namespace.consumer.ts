@@ -2,11 +2,13 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../../prisma/prisma.service';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
 import { EnvironmentsService } from '../../projects/environments.service';
 import { ProjectsService } from '../../projects/projects.service';
 import { EngineEventType, EngineObjectKey } from '../core/informer';
 import { observedInMirror } from '../prisma-store';
+import { ClusterScope } from '../clusters';
+import { readLiveIn } from './live-object';
 import { K8S_DELETED_REASON, RemovalPending } from './workload.consumer';
 
 const SETTLE_GRACE_MS = 5 * 60 * 1000;
@@ -30,7 +32,7 @@ export class NamespaceConsumer implements OnModuleDestroy {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly kubernetes: KubernetesService,
+    private readonly registry: ClusterRegistryService,
     private readonly moduleRef: ModuleRef
   ) {}
 
@@ -51,20 +53,21 @@ export class NamespaceConsumer implements OnModuleDestroy {
     }
   }
 
-  async pruneMissing(seen: EngineObjectKey[]): Promise<void> {
+  async pruneMissing(seen: EngineObjectKey[], clusterId: string = HOME_CLUSTER): Promise<void> {
     if (seen.length === 0) {
-      this.logger.warn('skipping namespace prune: the list pass saw no namespaces');
+      this.logger.warn(`skipping namespace prune on ${clusterId}: the list pass saw no namespaces`);
       return;
     }
     if (seen.some((key) => key.refs === null)) {
-      this.logger.warn('skipping namespace prune: some namespaces could not be resolved');
+      this.logger.warn(
+        `skipping namespace prune on ${clusterId}: some namespaces could not be resolved`
+      );
       return;
     }
     const live = new Set(seen.map((key) => key.name));
-    for (const name of live) this.clearPending(name);
-
     const cutoff = this.graceCutoff();
-    const [projects, environments] = await Promise.all([
+    const [scope, projects, environments] = await Promise.all([
+      ClusterScope.load(this.prisma),
       this.prisma.project.findMany({
         where: { createdAt: { lt: cutoff } },
         select: { namespace: true }
@@ -74,24 +77,26 @@ export class NamespaceConsumer implements OnModuleDestroy {
         select: { namespace: true }
       })
     ]);
-    const owned = new Set([
-      ...projects.map((p) => p.namespace),
-      ...environments.map((e) => e.namespace)
-    ]);
+    for (const name of live) if (scope.owns(clusterId, name)) this.clearPending(name);
+    const owned = new Set(
+      [...projects.map((p) => p.namespace), ...environments.map((e) => e.namespace)].filter(
+        (namespace) => scope.owns(clusterId, namespace)
+      )
+    );
     const absent = [...owned].filter((namespace) => !live.has(namespace));
     if (absent.length === 0) return;
-    const observed = await this.observed(absent);
+    const observed = await this.observed(absent, clusterId);
     const unobserved = absent.filter((namespace) => !observed.has(namespace));
     if (unobserved.length > 0) {
       this.logger.warn(
-        `${unobserved.length} Orchard namespaces were never seen in this cluster (${unobserved.slice(0, 5).join(', ')}${unobserved.length > 5 ? ', ...' : ''}), so their projects and environments are kept. Redeploy them, or remove them from Orchard by hand.`
+        `${unobserved.length} Orchard namespaces were never seen in cluster ${clusterId} (${unobserved.slice(0, 5).join(', ')}${unobserved.length > 5 ? ', ...' : ''}), so their projects and environments are kept. Redeploy them, or remove them from Orchard by hand.`
       );
     }
     const missing = absent.filter((namespace) => observed.has(namespace));
     if (missing.length === 0) return;
     if (missing.length > MAX_MISSING_PER_PASS) {
       this.logger.error(
-        `${missing.length} Orchard namespaces are absent from the cluster at once (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}). That is not what a manual delete looks like, so nothing is removed. If these were really deleted, remove the projects or environments from Orchard by hand.`
+        `${missing.length} Orchard namespaces are absent from cluster ${clusterId} at once (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}). That is not what a manual delete looks like, so nothing is removed. If these were really deleted, remove the projects or environments from Orchard by hand.`
       );
       return;
     }
@@ -100,9 +105,10 @@ export class NamespaceConsumer implements OnModuleDestroy {
     }
   }
 
-  protected async observed(namespaces: string[]): Promise<Set<string>> {
+  protected async observed(namespaces: string[], clusterId: string): Promise<Set<string>> {
     const seen = await observedInMirror(
       this.prisma,
+      clusterId,
       'Namespace',
       namespaces.map((name) => ({ namespace: '', name }))
     );
@@ -210,20 +216,12 @@ export class NamespaceConsumer implements OnModuleDestroy {
   }
 
   protected async liveState(namespace: string): Promise<NamespaceState> {
-    try {
-      this.kubernetes.ensureKubeConfig();
-      const { body } = await this.kubernetes
-        .kc!.makeApiClient(k8s.CoreV1Api)
-        .readNamespace(namespace);
-      return body?.metadata?.name === namespace ? 'present' : 'unknown';
-    } catch (err: any) {
-      const code = err?.response?.statusCode ?? err?.statusCode;
-      if (code === 404) return 'absent';
-      this.logger.warn(
-        `could not read namespace ${namespace} from the apiserver (${code ?? 'no status'}): ${err?.message ?? err}`
-      );
-      return 'unknown';
-    }
+    return readLiveIn(this.registry, namespace, this.logger, async (kc) => {
+      const { body } = await kc.makeApiClient(k8s.CoreV1Api).readNamespace(namespace);
+      if (body?.metadata?.name !== namespace) {
+        throw new Error(`the apiserver answered for ${body?.metadata?.name ?? 'nothing'}`);
+      }
+    });
   }
 
   private clearPending(namespace: string) {

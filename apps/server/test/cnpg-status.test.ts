@@ -359,7 +359,8 @@ test('a shared volume is guarded on the fuller of its own allowance and the node
           ],
           update: async (args: any) => updates.push(args.data)
         },
-        k8sObject: { findMany: async () => [] }
+        k8sObject: { findMany: async () => [] },
+        environment: { findMany: async () => [] }
       },
       applyWriteGuard: async (_db: unknown, decision: string, used: number, cap: number) =>
         guards.push([decision, used / cap])

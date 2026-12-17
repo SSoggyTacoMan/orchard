@@ -503,7 +503,7 @@ test('only namespaces the mirror holds or has buried count as observed', async (
     true
   );
 
-  const observed = await observedInMirror(prisma as never, 'Namespace', [
+  const observed = await observedInMirror(prisma as never, 'home', 'Namespace', [
     { namespace: '', name: 'test-restore-live' },
     { namespace: '', name: 'test-restore-gone' },
     { namespace: '', name: 'test-restore-never' }

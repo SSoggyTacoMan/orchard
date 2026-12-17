@@ -1,11 +1,16 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { KubernetesService } from '../../kubernetes/kubernetes.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
 import { AuditService } from '../../audit/audit.service';
 import { EngineEventType, EngineObjectKey } from '../core/informer';
 import { GuardKind, GuardManifest, fingerprint, missingLabels, specDrift } from '../guard/compare';
 import { GuardCluster, GuardKey, K8sGuardCluster, statusOf } from '../guard/cluster';
-import { DATABASE_PLATFORM_POLICY, TENANT_DENY_POLICY } from '../../kubernetes/security-policies';
+import {
+  DATABASE_PLATFORM_POLICY,
+  TENANT_DENY_POLICY,
+  cnpgOperatorNamespace
+} from '../../kubernetes/security-policies';
 import { DesiredObject, GuardDesired, PrismaGuardDesired } from '../guard/desired';
 import { RestoreLimiter } from '../guard/restore-limiter';
 
@@ -79,25 +84,75 @@ export class GuardConsumer implements OnModuleDestroy {
 
   private readonly hints = new Map<string, GuardManifest>();
 
+  private readonly members = new Map<string, GuardConsumer>();
+
+  private clusterId = HOME_CLUSTER;
+
   constructor(
-    prisma: PrismaService,
-    kubernetes: KubernetesService,
-    private readonly audit: AuditService
+    private readonly prisma: PrismaService,
+    private readonly kubernetes: KubernetesService,
+    private readonly audit: AuditService,
+    private readonly registry?: ClusterRegistryService
   ) {
-    this.cluster = new K8sGuardCluster(kubernetes);
+    this.cluster = new K8sGuardCluster(() => {
+      kubernetes.ensureKubeConfig();
+      return kubernetes.kc!;
+    });
     this.clusterAddresses = () => kubernetes.clusterExceptCidrs({ refresh: true });
     this.desired = new PrismaGuardDesired(
       prisma,
       () => kubernetes.isCiliumAvailable(),
       this.cluster,
       () => kubernetes.apiserverEndpoints(),
-      () => kubernetes.clusterExceptCidrs()
+      () => kubernetes.clusterExceptCidrs(),
+      HOME_CLUSTER,
+      () => registry?.setting(HOME_CLUSTER, 'cnpgOperatorNamespace') || cnpgOperatorNamespace()
+    );
+  }
+
+  forCluster(clusterId: string): GuardConsumer {
+    if (clusterId === this.clusterId) return this;
+    if (clusterId === HOME_CLUSTER || this.clusterId !== HOME_CLUSTER) {
+      throw new Error(`the guard for ${this.clusterId} cannot hand out ${clusterId}`);
+    }
+    let member = this.members.get(clusterId);
+    if (!member) {
+      member = new GuardConsumer(this.prisma, this.kubernetes, this.audit, this.registry);
+      member.bindMember(clusterId);
+      this.members.set(clusterId, member);
+    }
+    return member;
+  }
+
+  dropCluster(clusterId: string): void {
+    const member = this.members.get(clusterId);
+    if (!member) return;
+    member.onModuleDestroy();
+    this.members.delete(clusterId);
+  }
+
+  private bindMember(clusterId: string): void {
+    const registry = this.registry;
+    if (!registry) throw new Error(`no cluster registry to guard ${clusterId} with`);
+    const kubernetes = this.kubernetes;
+    this.clusterId = clusterId;
+    this.cluster = new K8sGuardCluster(() => registry.require(clusterId));
+    this.clusterAddresses = () => kubernetes.clusterExceptCidrs({ refresh: true, clusterId });
+    this.desired = new PrismaGuardDesired(
+      this.prisma,
+      () => kubernetes.isCiliumAvailable(clusterId),
+      this.cluster,
+      () => kubernetes.apiserverEndpoints(clusterId),
+      () => kubernetes.clusterExceptCidrs({ clusterId }),
+      clusterId,
+      () => registry.setting(clusterId, 'cnpgOperatorNamespace') || cnpgOperatorNamespace()
     );
   }
 
   onModuleDestroy() {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    for (const member of this.members.values()) member.onModuleDestroy();
   }
 
   async onEvent(kind: GuardKind, type: EngineEventType, obj: GuardManifest): Promise<void> {
@@ -132,6 +187,7 @@ export class GuardConsumer implements OnModuleDestroy {
   }
 
   onLeaderAcquired(): void {
+    for (const member of this.members.values()) member.onLeaderAcquired();
     this.verificationEpoch += 1;
     this.lastFullVerifyAt = null;
     this.lastAddresses = null;

@@ -30,6 +30,7 @@ import {
 } from '../../kubernetes/security-policies';
 import { GuardKind, GuardManifest } from './compare';
 import { GuardCluster, GuardKey } from './cluster';
+import { HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
 
 export interface GuardScope {
   projectId: string;
@@ -56,10 +57,21 @@ export class PrismaGuardDesired implements GuardDesired {
     private readonly ciliumAvailable: () => Promise<boolean>,
     private readonly cluster: GuardCluster,
     private readonly apiserver: () => Promise<ApiserverEndpoints | null> = async () => null,
-    private readonly clusterExcepts: () => Promise<string[]> = async () => []
+    private readonly clusterExcepts: () => Promise<string[]> = async () => [],
+    readonly clusterId: string = HOME_CLUSTER,
+    private readonly operatorNamespace: () => string = cnpgOperatorNamespace
   ) {}
 
+  private async onThisCluster(namespace: string): Promise<boolean> {
+    const env = await this.prisma.environment.findUnique({
+      where: { namespace },
+      select: { clusterId: true }
+    });
+    return (env?.clusterId ?? HOME_CLUSTER) === this.clusterId;
+  }
+
   async desired(key: GuardKey, hint: GuardManifest | null): Promise<DesiredObject | null> {
+    if (!(await this.onThisCluster(key.namespace))) return null;
     const scope = await resolveNamespaceScope(this.prisma, key.namespace);
     if (!scope) return null;
     const manifest = await this.build(key, scope.projectId, hint);
@@ -73,14 +85,26 @@ export class PrismaGuardDesired implements GuardDesired {
   async expected(kind: GuardKind): Promise<GuardKey[]> {
     if (kind === 'CiliumEnvoyConfig') return [];
     const projects = await this.prisma.project.findMany({
-      select: { namespace: true, environments: { select: { namespace: true } } }
+      select: {
+        namespace: true,
+        environments: { select: { namespace: true, clusterId: true } }
+      }
     });
+    const placed = new Map<string, string>();
+    for (const project of projects) {
+      for (const env of project.environments) {
+        if (env.namespace) placed.set(env.namespace, env.clusterId ?? HOME_CLUSTER);
+      }
+    }
+    const here = (namespace: string) => (placed.get(namespace) ?? HOME_CLUSTER) === this.clusterId;
     const owned = new Set<string>();
     const keys: GuardKey[] = [];
     const add = (namespace: string, name: string) => {
       if (owned.has(namespace)) keys.push({ kind, namespace, name });
     };
-    const groups = projects.map((p) => projectNamespaces(p));
+    const groups = projects
+      .map((p) => projectNamespaces(p).filter(here))
+      .filter((group) => group.length > 0);
     for (const group of groups) for (const ns of group) owned.add(ns);
 
     if (kind === 'NetworkPolicy') {
@@ -157,16 +181,24 @@ export class PrismaGuardDesired implements GuardDesired {
       const withoutCilium = !(await this.ciliumAvailable());
       return databasePlatformPolicy(ns, {
         apiserver: withoutCilium ? await this.apiserver() : null,
-        operatorNamespace: withoutCilium ? cnpgOperatorNamespace() : null
+        operatorNamespace: withoutCilium ? this.operatorNamespace() : null
       }) as GuardManifest;
     }
     if (key.name === PROJECT_DATABASES_POLICY) {
       const project = await this.prisma.project.findUnique({
         where: { id: projectId },
-        select: { namespace: true, environments: { select: { namespace: true } } }
+        select: {
+          namespace: true,
+          environments: { select: { namespace: true, clusterId: true } }
+        }
       });
       if (!project) return null;
-      const namespaces = projectNamespaces(project);
+      const placed = new Map(
+        project.environments.map((env) => [env.namespace, env.clusterId ?? HOME_CLUSTER])
+      );
+      const namespaces = projectNamespaces(project).filter(
+        (namespace) => (placed.get(namespace) ?? HOME_CLUSTER) === this.clusterId
+      );
       if (namespaces.length < 2 || !namespaces.includes(ns)) return null;
       return projectDatabasePolicy(ns, namespaces) as GuardManifest;
     }
@@ -216,7 +248,7 @@ export class PrismaGuardDesired implements GuardDesired {
       const count = await this.prisma.database.count({
         where: { mode: 'cnpg', namespace: key.namespace }
       });
-      return count > 0 ? cnpgOperatorPolicy(key.namespace) : null;
+      return count > 0 ? cnpgOperatorPolicy(key.namespace, this.operatorNamespace()) : null;
     }
     return null;
   }

@@ -1,6 +1,9 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
+import { namespaceClusterSql } from '../clusters';
 import { OrgEventsService } from '../../events/org-events.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PodLogCaptureService } from '../../kubernetes/pod-log-capture.service';
@@ -71,12 +74,12 @@ export class PodConsumer implements OnModuleDestroy {
     this.pending.clear();
   }
 
-  async pruneStalePods(seen: EngineObjectKey[]): Promise<void> {
+  async pruneStalePods(seen: EngineObjectKey[], clusterId: string = HOME_CLUSTER): Promise<void> {
     // One pod whose owner could not be resolved means this pass does not know
     // which deployment that pod belongs to, and pruning against a partial
     // picture would delete a live pod's row. The next pass prunes instead.
     if (seen.some((s) => s.refs === null)) {
-      this.logger.warn('skipping pod prune: this pass could not resolve every pod');
+      this.logger.warn(`skipping pod prune on ${clusterId}: this pass could not resolve every pod`);
       return;
     }
     const liveDeploymentIds: string[] = [];
@@ -103,10 +106,15 @@ export class PodConsumer implements OnModuleDestroy {
           AS live("deployment_id", "name")
         WHERE live."deployment_id" = p."deployment_id" AND live."name" = p."name"
       )
+      AND EXISTS (
+        SELECT 1 FROM "deployments" AS d
+        WHERE d."id" = p."deployment_id"
+          AND ${namespaceClusterSql(Prisma.sql`d."namespace"`)} = ${clusterId}
+      )
       RETURNING p."deployment_id"
     `;
     if (removed.length === 0) return;
-    this.logger.log(`pruned ${removed.length} stale pod rows not present in the cluster`);
+    this.logger.log(`pruned ${removed.length} stale pod rows not present in cluster ${clusterId}`);
     // Dropping the last crashing pod of a deployment has to clear its alert.
     for (const deploymentId of new Set(removed.map((r) => r.deployment_id))) {
       await this.reconcileCrashState(deploymentId);

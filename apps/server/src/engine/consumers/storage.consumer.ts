@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../../prisma/prisma.service';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
-import { LiveState, readLive } from './live-object';
+import { ClusterRegistryService } from '../../kubernetes/cluster-registry.service';
+import { LiveState, readLiveIn } from './live-object';
 import { OrgEventsService } from '../../events/org-events.service';
 import { AuditService } from '../../audit/audit.service';
 import { observePvc } from '../../kubernetes/pvc-status';
@@ -43,11 +43,11 @@ export class StorageConsumer {
     private readonly prisma: PrismaService,
     private readonly orgEvents: OrgEventsService,
     private readonly audit: AuditService,
-    private readonly kubernetes: KubernetesService
+    private readonly registry: ClusterRegistryService
   ) {}
 
   protected livePvc(namespace: string, name: string): Promise<LiveState> {
-    return readLive(this.kubernetes, this.logger, (kc) =>
+    return readLiveIn(this.registry, namespace, this.logger, (kc) =>
       kc.makeApiClient(k8s.CoreV1Api).readNamespacedPersistentVolumeClaim(name, namespace)
     );
   }

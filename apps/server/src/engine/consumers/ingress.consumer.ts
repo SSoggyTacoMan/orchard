@@ -4,11 +4,12 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditService } from '../../audit/audit.service';
 import { OrgEventsService } from '../../events/org-events.service';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
 import { EngineEventType, EngineObjectKey } from '../core/informer';
 import { observedInMirror } from '../prisma-store';
 import { K8S_DELETED_REASON } from './workload.consumer';
-import { LiveState, readLive } from './live-object';
+import { LiveState, readLiveIn } from './live-object';
+import { ClusterScope } from '../clusters';
 import {
   AdoptableIngressRow,
   IngressRowCreate,
@@ -93,7 +94,7 @@ export class IngressConsumer {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
-    private readonly kubernetes: KubernetesService,
+    private readonly registry: ClusterRegistryService,
     private readonly orgEvents: OrgEventsService
   ) {}
 
@@ -124,25 +125,30 @@ export class IngressConsumer {
     await this.removeRows(rows, 'watch');
   }
 
-  async pruneStaleRows(seen: EngineObjectKey[]): Promise<void> {
+  async pruneStaleRows(seen: EngineObjectKey[], clusterId: string = HOME_CLUSTER): Promise<void> {
     if (seen.length === 0) {
-      this.logger.warn('skipping ingress prune: the list pass saw no ingresses');
+      this.logger.warn(`skipping ingress prune on ${clusterId}: the list pass saw no ingresses`);
       return;
     }
     const live = new Set(seen.map((key) => `${key.namespace}/${key.name}`));
-    const candidates = await this.prisma.ingress.findMany({
-      where: { updatedAt: { lt: this.graceCutoff() } },
-      select: ORPHAN_SELECT
-    });
+    const [scope, candidates] = await Promise.all([
+      ClusterScope.load(this.prisma),
+      this.prisma.ingress.findMany({
+        where: { updatedAt: { lt: this.graceCutoff() } },
+        select: ORPHAN_SELECT
+      })
+    ]);
     const orphans = new Map<string, OrphanRow[]>();
     for (const row of candidates) {
+      if (!scope.owns(clusterId, row.namespace)) continue;
       const key = `${row.namespace}/${row.name}`;
       if (live.has(key)) continue;
       orphans.set(key, [...(orphans.get(key) ?? []), row]);
     }
     if (orphans.size === 0) return;
     const observed = await this.observed(
-      [...orphans.values()].map(([row]) => ({ namespace: row.namespace, name: row.name }))
+      [...orphans.values()].map(([row]) => ({ namespace: row.namespace, name: row.name })),
+      clusterId
     );
     for (const [key, rows] of orphans) {
       if (!observed.has(key)) continue;
@@ -170,6 +176,9 @@ export class IngressConsumer {
     const host = observedIngressHost(ingress);
     let hostAvailable = true;
     if (host && rows.some((row) => row.host !== host)) {
+      hostAvailable = (await this.registry.clusterOf(namespace)) === HOME_CLUSTER;
+    }
+    if (hostAvailable && host && rows.some((row) => row.host !== host)) {
       const taken = await this.prisma.ingress.findFirst({
         where: { host, NOT: { projectId: rows[0].projectId } },
         select: { id: true }
@@ -398,13 +407,16 @@ export class IngressConsumer {
   }
 
   protected async liveIngress(namespace: string, name: string): Promise<LiveState> {
-    return readLive(this.kubernetes, this.logger, (kc) =>
+    return readLiveIn(this.registry, namespace, this.logger, (kc) =>
       kc.makeApiClient(k8s.NetworkingV1Api).readNamespacedIngress(name, namespace)
     );
   }
 
-  protected observed(keys: { namespace: string; name: string }[]): Promise<Set<string>> {
-    return observedInMirror(this.prisma, 'Ingress', keys);
+  protected observed(
+    keys: { namespace: string; name: string }[],
+    clusterId: string
+  ): Promise<Set<string>> {
+    return observedInMirror(this.prisma, clusterId, 'Ingress', keys);
   }
 
   private keptUnlabeled(namespace: string, name: string): void {

@@ -1,8 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../../prisma/prisma.service';
-import { KubernetesService } from '../../kubernetes/kubernetes.service';
-import { LiveState, readLive } from './live-object';
+import { ClusterRegistryService, HOME_CLUSTER } from '../../kubernetes/cluster-registry.service';
+import { LiveState, readLiveIn } from './live-object';
 import {
   JobsOrchestratorService,
   RunContext,
@@ -11,6 +11,7 @@ import {
   LABEL_STEP_ORDER
 } from '../../jobs/jobs-orchestrator.service';
 import { EngineEventType, EngineRefs } from '../core/informer';
+import { refInNamespace } from '../cluster-binding';
 
 export function jobTerminalOutcome(job: k8s.V1Job): {
   terminal: boolean;
@@ -34,11 +35,11 @@ export class JobConsumer {
   constructor(
     private readonly prisma: PrismaService,
     private readonly orchestrator: JobsOrchestratorService,
-    private readonly kubernetes: KubernetesService
+    private readonly registry: ClusterRegistryService
   ) {}
 
   protected liveJob(namespace: string, name: string): Promise<LiveState> {
-    return readLive(this.kubernetes, this.logger, (kc) =>
+    return readLiveIn(this.registry, namespace, this.logger, (kc) =>
       kc.makeApiClient(k8s.BatchV1Api).readNamespacedJob(name, namespace)
     );
   }
@@ -48,7 +49,11 @@ export class JobConsumer {
     return jobId ? { jobId } : {};
   }
 
-  async onEvent(type: EngineEventType, job: k8s.V1Job): Promise<void> {
+  async onEvent(
+    type: EngineEventType,
+    job: k8s.V1Job,
+    clusterId: string = HOME_CLUSTER
+  ): Promise<void> {
     const uid = job.metadata?.uid;
     if (!uid || this.processing.has(uid)) return;
     if (type === 'delete' && job.metadata?.namespace && job.metadata?.name) {
@@ -62,7 +67,7 @@ export class JobConsumer {
     }
     this.processing.add(uid);
     try {
-      await this.processJob(type === 'add' ? 'update' : type, job);
+      await this.processJob(type === 'add' ? 'update' : type, job, clusterId);
     } catch (err) {
       // Logged for context and then rethrown: the informer keeps the object's
       // derived_version behind its resourceVersion so the next pass retries the
@@ -76,14 +81,20 @@ export class JobConsumer {
     }
   }
 
-  async processJob(type: 'add' | 'update' | 'delete', job: k8s.V1Job): Promise<void> {
+  async processJob(
+    type: 'add' | 'update' | 'delete',
+    job: k8s.V1Job,
+    clusterId: string = HOME_CLUSTER
+  ): Promise<void> {
     const uid = job.metadata?.uid;
     const jobId = job.metadata?.labels?.[LABEL_JOB_ID];
     const runId = job.metadata?.labels?.[LABEL_RUN_ID];
-    if (!uid || !jobId) return;
+    const namespace = job.metadata?.namespace;
+    if (!uid || !jobId || !namespace) return;
+    if (!(await this.reportedBy(clusterId, namespace, jobId))) return;
 
     if (type === 'delete') {
-      await this.onK8sJobDeleted(uid);
+      await this.onK8sJobDeleted(uid, jobId);
       return;
     }
 
@@ -93,14 +104,14 @@ export class JobConsumer {
         select: { id: true }
       });
       if (!known) {
-        await this.orchestrator.materializeCronRun(job);
+        await this.orchestrator.materializeCronRun(job, clusterId);
       }
     }
 
     const outcome = jobTerminalOutcome(job);
     if (!outcome.terminal) return;
 
-    const mapping = await this.resolveRunStep(uid, runId ?? null, job);
+    const mapping = await this.resolveRunStep(uid, jobId, runId ?? null, job);
     if (!mapping) return;
 
     await this.orchestrator.handleStepTerminal(
@@ -112,8 +123,14 @@ export class JobConsumer {
     );
   }
 
+  private async reportedBy(clusterId: string, namespace: string, jobId: string): Promise<boolean> {
+    if ((await this.registry.clusterOf(namespace)) !== clusterId) return false;
+    return refInNamespace(this.prisma, 'jobId', jobId, namespace);
+  }
+
   private async resolveRunStep(
     uid: string,
+    jobId: string,
     labeledRunId: string | null,
     job: k8s.V1Job
   ): Promise<{ ctx: RunContext; runId: string; stepOrder: number } | null> {
@@ -135,6 +152,7 @@ export class JobConsumer {
       }
     });
     if (step) {
+      if (step.run.jobId !== jobId) return null;
       return {
         runId: step.runId,
         stepOrder: step.stepOrder,
@@ -163,7 +181,7 @@ export class JobConsumer {
         }
       }
     });
-    if (!run) return null;
+    if (!run || run.jobId !== jobId) return null;
     await this.prisma.jobRunStep
       .updateMany({
         where: { runId: run.id, stepOrder, k8sJobUid: null },
@@ -182,7 +200,7 @@ export class JobConsumer {
     };
   }
 
-  private async onK8sJobDeleted(uid: string): Promise<void> {
+  private async onK8sJobDeleted(uid: string, jobId: string): Promise<void> {
     const step = await this.prisma.jobRunStep.findUnique({
       where: { k8sJobUid: uid },
       select: {
@@ -202,7 +220,7 @@ export class JobConsumer {
         }
       }
     });
-    if (!step) return;
+    if (!step || step.run.jobId !== jobId) return;
     if (!['pending', 'running'].includes(step.status)) return;
     if (!['pending', 'running'].includes(step.run.status)) return;
 
