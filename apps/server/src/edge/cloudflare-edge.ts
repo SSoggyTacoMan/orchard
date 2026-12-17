@@ -37,6 +37,29 @@ export interface AopAssociation {
   cert_id?: string;
   enabled?: boolean | null;
   status?: string;
+  updated_at?: string;
+}
+
+export const AOP_SETTLE_MS = 120_000;
+
+export function listReadiness(
+  hosts: string[],
+  attached: Map<string, AopAssociation>,
+  certId: string,
+  now: number
+): { attach: string[]; ready: string[] } {
+  const attach: string[] = [];
+  const ready: string[] = [];
+  for (const host of hosts) {
+    const current = attached.get(normalizeHost(host));
+    if (!current || current.cert_id !== certId || current.enabled !== true) {
+      attach.push(host);
+      continue;
+    }
+    const at = current.updated_at ? Date.parse(current.updated_at) : NaN;
+    if (Number.isFinite(at) && now - at >= AOP_SETTLE_MS) ready.push(host);
+  }
+  return { attach, ready };
 }
 
 export interface CustomHostname {
@@ -284,6 +307,20 @@ export class CloudflareEdge {
         { config }
       )) ?? []
     );
+  }
+
+  async aopAssociations(): Promise<AopAssociation[]> {
+    const all: AopAssociation[] = [];
+    for (let page = 1; page <= 100; page++) {
+      const batch =
+        (await this.client.must<AopAssociation[]>(
+          'GET',
+          `${this.client.zonePath()}/origin_tls_client_auth/hostnames?per_page=100&page=${page}`
+        )) ?? [];
+      all.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return all;
   }
 
   async aopAssociation(hostname: string): Promise<AopAssociation | null> {

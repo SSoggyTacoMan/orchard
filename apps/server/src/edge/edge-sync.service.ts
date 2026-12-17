@@ -10,7 +10,7 @@ import { ApplyQueueService } from '../apply/apply-queue.service';
 import { ApplyExecutorService } from '../apply/apply-executor.service';
 import { KubernetesService } from '../kubernetes/kubernetes.service';
 import { gauge } from '../analytics/datadog';
-import { CloudflareEdge } from './cloudflare-edge';
+import { CloudflareEdge, listReadiness } from './cloudflare-edge';
 import { isPlainHost, normalizeHost } from './detect';
 import {
   decideGate,
@@ -285,12 +285,6 @@ export class EdgeSyncService implements OnModuleInit {
           listId,
           toRemove.map((i) => i.id)
         );
-        const previous = (await this.state()).cfCertId;
-        if (previous) {
-          await this.cf.setAopAssociations(
-            toRemove.map((i) => ({ hostname: i.hostname, cert_id: previous, enabled: null }))
-          );
-        }
       }
 
       for (const row of rows) {
@@ -323,12 +317,22 @@ export class EdgeSyncService implements OnModuleInit {
         }
       }
 
+      const onList = new Set(listed.keys());
       const toAdd = [...desired.keys()].filter((h) => !listed.has(h));
       if (toAdd.length > 0 && certId) {
-        await this.cf.setAopAssociations(
-          toAdd.map((hostname) => ({ hostname, cert_id: certId, enabled: true }))
+        const attached = new Map(
+          (await this.cf.aopAssociations()).map((a) => [normalizeHost(a.hostname), a])
         );
-        await this.cf.addListItems(listId, toAdd);
+        const { attach, ready } = listReadiness(toAdd, attached, certId, Date.now());
+        if (attach.length > 0) {
+          await this.cf.setAopAssociations(
+            attach.map((hostname) => ({ hostname, cert_id: certId, enabled: true }))
+          );
+        }
+        if (ready.length > 0) {
+          await this.cf.addListItems(listId, ready);
+          for (const host of ready) onList.add(host);
+        }
       }
 
       const now = new Date();
@@ -337,7 +341,7 @@ export class EdgeSyncService implements OnModuleInit {
         const host = liveHost(row);
         const applied =
           row.provider === 'cloudflare'
-            ? host && desired.has(host) && certId
+            ? host && desired.has(host) && onList.has(host) && certId
               ? 'cloudflare'
               : null
             : row.provider === 'vercel'

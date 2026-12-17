@@ -15,7 +15,11 @@ import {
   type HttpProbe,
   type ProbeResult
 } from '../src/edge/detect';
-import { wildcardCandidates, originRuleExpression } from '../src/edge/cloudflare-edge';
+import {
+  listReadiness,
+  wildcardCandidates,
+  originRuleExpression
+} from '../src/edge/cloudflare-edge';
 import { probeTarget } from '../src/edge/edge-probe.service';
 import { firstPem, parseLeaf } from '../src/edge/edge-sync.service';
 import { VercelApiError, vercelConfig } from '../src/edge/vercel.client';
@@ -587,4 +591,64 @@ test('malicious tenant: a faked orchard-edge answer never beats the Cloudflare r
 
   const outside = await detectFacts('saas.example.com', await ctx({ probe: faked }));
   assert.equal(outside.origin, 'orchard');
+});
+
+test('a domain joins the edge list only after its origin pull certificate settles', () => {
+  const now = Date.parse('2026-12-17T21:20:00Z');
+  const attached = new Map([
+    [
+      'settled.example.com',
+      {
+        hostname: 'settled.example.com',
+        cert_id: 'c1',
+        enabled: true,
+        updated_at: '2026-12-17T21:17:00Z'
+      }
+    ],
+    [
+      'fresh.example.com',
+      {
+        hostname: 'fresh.example.com',
+        cert_id: 'c1',
+        enabled: true,
+        updated_at: '2026-12-17T21:19:30Z'
+      }
+    ],
+    [
+      'oldcert.example.com',
+      {
+        hostname: 'oldcert.example.com',
+        cert_id: 'c0',
+        enabled: true,
+        updated_at: '2026-12-17T20:00:00Z'
+      }
+    ],
+    [
+      'off.example.com',
+      {
+        hostname: 'off.example.com',
+        cert_id: 'c1',
+        enabled: null,
+        updated_at: '2026-12-17T20:00:00Z'
+      }
+    ]
+  ]);
+  const plan = listReadiness(
+    [
+      'settled.example.com',
+      'fresh.example.com',
+      'oldcert.example.com',
+      'off.example.com',
+      'new.example.com'
+    ],
+    attached,
+    'c1',
+    now
+  );
+  assert.deepEqual(plan.ready, ['settled.example.com']);
+  assert.deepEqual(plan.attach.sort(), [
+    'new.example.com',
+    'off.example.com',
+    'oldcert.example.com'
+  ]);
 });
