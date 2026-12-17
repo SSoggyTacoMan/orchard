@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.101.0](https://github.com/hackclub/orchard/compare/server/v2.100.0...server/v2.101.0) (2026-12-17)
+
+
+### Features
+
+* **server:** allow one pending invite per target ([f51cbb3](https://github.com/hackclub/orchard/commit/f51cbb328b0f45371fb29f2debd0b61fb032d077))
+* **server:** edge providers and origin lock ([e3d4229](https://github.com/hackclub/orchard/commit/e3d4229dbf2d93fc9b8e1d64fa5306ebb7bb75e9))
+
+
+### Bug Fixes
+
+* **server:** don't charge invite limits on refused invites ([fe4688b](https://github.com/hackclub/orchard/commit/fe4688b43ce9bec85a739f127789f395d25ca5f6))
+* **server:** refuse edge on domains not at orchard ([f3b738c](https://github.com/hackclub/orchard/commit/f3b738cad457ec0828bc3e49f8277ad7fd02370c))
+
 ## [2.100.0](https://github.com/hackclub/orchard/compare/server/v2.99.1...server/v2.100.0) (2026-12-11)
 
 

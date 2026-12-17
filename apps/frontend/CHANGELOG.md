@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.93.0](https://github.com/hackclub/orchard/compare/frontend/v1.92.0...frontend/v1.93.0) (2026-12-17)
+
+
+### Features
+
+* **frontend:** edge controls in the network tab ([95fa942](https://github.com/hackclub/orchard/commit/95fa9426a7e2412b98478553f0906b7daacc0f40))
+
+
+### Bug Fixes
+
+* **frontend:** align edge mock and tests with policy ([98b34b4](https://github.com/hackclub/orchard/commit/98b34b4eed999e9c3722fad7e46399ed20d7a798))
+* **frontend:** restore the setup logo font and close the wave seam ([c51d6d4](https://github.com/hackclub/orchard/commit/c51d6d4611421eb5985ce65c3100013cb790920b))
+* **frontend:** trace squircle corners on card overlays ([d8c097b](https://github.com/hackclub/orchard/commit/d8c097b2be6dbb304f011dca58d502f7159edf5d))
+
 ## [1.92.0](https://github.com/hackclub/orchard/compare/frontend/v1.91.0...frontend/v1.92.0) (2026-12-11)
 
 
