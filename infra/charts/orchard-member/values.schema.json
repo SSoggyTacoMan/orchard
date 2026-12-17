@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["clusterId", "namespace", "identity"],
+  "properties": {
+    "clusterId": {
+      "type": "string",
+      "pattern": "^([a-z]([a-z0-9-]{0,22}[a-z0-9])?)?$",
+      "not": { "const": "home" }
+    },
+    "namespace": { "type": "string", "minLength": 1 },
+    "createNamespace": { "type": "boolean" },
+    "identity": {
+      "type": "object",
+      "required": ["serviceAccount", "tenantSecretsRole", "tokenSecretName"],
+      "properties": {
+        "serviceAccount": { "type": "string", "minLength": 1 },
+        "tenantSecretsRole": { "type": "string", "minLength": 1 },
+        "tokenSecretName": { "type": "string", "minLength": 1 }
+      }
+    },
+    "publicTls": {
+      "type": "object",
+      "properties": {
+        "db": {
+          "type": "object",
+          "properties": { "mode": { "enum": ["wildcard", "perDatabase"] } }
+        }
+      }
+    },
+    "home": {
+      "type": "object",
+      "properties": {
+        "metricsRemoteWriteUrl": { "type": "string", "pattern": "^(https?://.+)?$" },
+        "logsUrl": { "type": "string", "pattern": "^(https?://.+)?$" },
+        "ingestTokenSecret": {
+          "type": "object",
+          "required": ["name", "key"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "key": { "type": "string", "minLength": 1 }
+          }
+        },
+        "ingestToken": { "type": "string" },
+        "insecureSkipVerify": { "type": "boolean" }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": { "enabled": { "type": "boolean" }, "namespace": { "type": "string", "minLength": 1 } }
+    },
+    "logs": {
+      "type": "object",
+      "properties": { "enabled": { "type": "boolean" } }
+    }
+  }
+}

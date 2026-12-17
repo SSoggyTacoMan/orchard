@@ -1,0 +1,12 @@
+{{- if and (include "member.shipping" .) .Values.home.ingestToken }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.home.ingestTokenSecret.name }}
+  namespace: {{ .Values.metrics.namespace }}
+  labels:
+    {{- include "member.labels" (dict "root" . "name" "ingest-token") | nindent 4 }}
+type: Opaque
+stringData:
+  {{ .Values.home.ingestTokenSecret.key }}: {{ .Values.home.ingestToken | quote }}
+{{- end }}

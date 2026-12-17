@@ -1,0 +1,7 @@
+apiVersion: v2
+name: orchard-member
+description: The tenant-side pieces and the access identity for a Kubernetes cluster that an Orchard instance manages as a member cluster
+type: application
+version: 0.1.0
+appVersion: "2.102.1"
+kubeVersion: ">=1.30.0-0"

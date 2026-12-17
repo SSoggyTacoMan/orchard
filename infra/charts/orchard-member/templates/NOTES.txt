@@ -1,0 +1,65 @@
+{{- $id := include "member.clusterId" . -}}
+{{- $ns := .Values.namespace -}}
+{{- $secret := .Values.identity.tokenSecretName -}}
+orchard-member is installed for cluster "{{ $id }}".
+
+Build the kubeconfig Orchard uses to reach this cluster. Run these with kubectl
+pointed at this cluster. The file holds the token of the {{ .Values.identity.serviceAccount }}
+ServiceAccount and nothing else.
+
+  SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+  CA=$(kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.ca\.crt}')
+  TOKEN=$(kubectl -n {{ $ns }} get secret {{ $secret }} -o jsonpath='{.data.token}' | base64 -d)
+
+  cat > orchard-{{ $id }}.kubeconfig <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - name: {{ $id }}
+    cluster:
+      server: ${SERVER}
+      certificate-authority-data: ${CA}
+users:
+  - name: orchard-{{ $id }}
+    user:
+      token: ${TOKEN}
+contexts:
+  - name: {{ $id }}
+    context:
+      cluster: {{ $id }}
+      user: orchard-{{ $id }}
+current-context: {{ $id }}
+EOF
+
+Check it before you paste it:
+
+  echo "$SERVER"
+  kubectl --kubeconfig orchard-{{ $id }}.kubeconfig auth can-i create deployments -n default
+
+SERVER must be an address the Orchard server pods on the home cluster can
+reach. If it is 127.0.0.1, localhost or a private address home cannot route
+to, replace it with the apiserver's reachable address. If that address serves a
+certificate from another CA, replace CA with that CA, base64 encoded.
+
+If TOKEN is empty, Kubernetes has not filled in the Secret yet. Wait a few
+seconds and run all the commands again.
+
+Then, in Orchard, go to Instance admin > Clusters, connect a cluster with the id
+"{{ $id }}", paste the contents of orchard-{{ $id }}.kubeconfig, and set the
+cluster settings (ingress class, storage class, certificate issuer, domains).
+Delete the local file afterwards: it is a credential for this cluster.
+{{- if or .Values.metrics.enabled .Values.logs.enabled }}
+
+Metrics and logs ship to the home cluster:
+{{- if .Values.metrics.enabled }}
+  metrics: {{ .Values.home.metricsRemoteWriteUrl }}
+{{- end }}
+{{- if .Values.logs.enabled }}
+  logs:    {{ .Values.home.logsUrl }}
+{{- end }}
+{{- if not .Values.home.ingestToken }}
+They read the ingest token from Secret {{ .Values.home.ingestTokenSecret.name }}
+(key {{ .Values.home.ingestTokenSecret.key }}) in namespace {{ .Values.metrics.namespace }}.
+The agents do not start until that Secret exists.
+{{- end }}
+{{- end }}

@@ -1,0 +1,49 @@
+{{- if .Values.databases.runtimeClassName }}
+apiVersion: admissionregistration.k8s.io/{{ include "member.mapApiVersion" . }}
+kind: MutatingAdmissionPolicy
+metadata:
+  name: orchard-database-runtime-class
+  labels:
+    {{- include "member.labels" (dict "root" $ "name" "database-sandbox") | nindent 4 }}
+spec:
+  failurePolicy: {{ .Values.databases.runtimeClassFailurePolicy | default "Ignore" }}
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: sandbox-eligible-pod
+      expression: >-
+        has(object.metadata.labels) &&
+        ('cnpg.io/cluster' in object.metadata.labels ||
+         'cnpg.io/poolerName' in object.metadata.labels ||
+         'orchard.my/tailscale' in object.metadata.labels) &&
+        !has(object.spec.runtimeClassName)
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            spec: Object.spec{
+              runtimeClassName: {{ .Values.databases.runtimeClassName | quote }}
+            }
+          }
+{{- range $sel := list (dict "suffix" "" "key" "orchard.my/managed") (dict "suffix" "-legacy" "key" "orchard.dev/managed") }}
+---
+apiVersion: admissionregistration.k8s.io/{{ include "member.mapApiVersion" $ }}
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: orchard-database-runtime-class{{ $sel.suffix }}
+  labels:
+    {{- include "member.labels" (dict "root" $ "name" "database-sandbox") | nindent 4 }}
+spec:
+  policyName: orchard-database-runtime-class
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - { key: {{ $sel.key }}, operator: Exists }
+{{- end }}
+{{- end }}

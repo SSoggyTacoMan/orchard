@@ -1,0 +1,20 @@
+{{- $_ := include "member.clusterId" . }}
+{{- if .Values.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.namespace }}
+  labels:
+    app.kubernetes.io/part-of: orchard
+    app.kubernetes.io/managed-by: helm
+{{- if and (include "member.shipping" .) (ne .Values.metrics.namespace .Values.namespace) }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.metrics.namespace }}
+  labels:
+    app.kubernetes.io/part-of: orchard-metrics
+    pod-security.kubernetes.io/enforce: privileged
+{{- end }}
+{{- end }}

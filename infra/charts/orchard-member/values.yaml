@@ -1,0 +1,126 @@
+clusterId: ""
+
+namespace: orchard
+createNamespace: true
+
+identity:
+  serviceAccount: orchard-server
+  tenantSecretsRole: orchard-tenant-secrets
+  tokenSecretName: orchard-server-token
+
+cilium:
+  enabled: false
+
+tenant:
+  ingressClass: ""
+  certClusterIssuer: ""
+  nodePortExposure: true
+
+publicTls:
+  db:
+    mode: wildcard
+
+wildcardTls:
+  sourceNamespace: ""
+  secretNames: []
+
+admissionPolicies:
+  enabled: true
+  validationActions: [Deny]
+  hardeningActions: [Warn, Audit]
+  serverUser: ""
+  ingressClass: ""
+  extraIssuers: []
+  storageClasses: []
+  protectionProxyIPs: ""
+  pgImagePrefixes: []
+  pgPreloadLibraries: []
+
+databases:
+  runtimeClassName: ""
+  runtimeClassFailurePolicy: Ignore
+  clientNamespaces: []
+
+tenantSandbox:
+  enabled: false
+  runtimeClassName: gvisor
+
+kata:
+  enabled: false
+  runtimeClassName: kata
+  handler: kata
+
+devices:
+  classes: []
+
+priorityClasses:
+  enabled: true
+
+networkPolicy:
+  platform:
+    enabled: true
+    untrustedNamespaces: []
+  enforcer:
+    enabled: false
+    namespace: orchard-netpol
+    image: cloudnativelabs/kube-router:v2.12.0@sha256:e1da38f71e2f1521e7a74c5cdaa511fdee9d2ee76972b25c9b5785b030b96fe4
+    priorityClassName: system-node-critical
+    resources:
+      requests: { cpu: 250m, memory: 250Mi }
+    tolerations:
+      - { operator: Exists, effect: NoSchedule }
+      - { operator: Exists, effect: NoExecute }
+      - { key: CriticalAddonsOnly, operator: Exists }
+    extraArgs: []
+
+home:
+  metricsRemoteWriteUrl: ""
+  logsUrl: ""
+  ingestTokenSecret:
+    name: orchard-ingest-token
+    key: token
+  ingestToken: ""
+  insecureSkipVerify: false
+
+metrics:
+  enabled: true
+  namespace: orchard-metrics
+  ingress:
+    traefik:
+      namespaces: [traefik]
+      labels:
+        app.kubernetes.io/name: traefik
+      portName: metrics
+    haproxy:
+      namespaces: [network]
+      labels:
+        app.kubernetes.io/name: kubernetes-ingress
+      portName: stat
+  vmagent:
+    image: victoriametrics/vmagent:v1.156.0@sha256:d3229ab469c54ae5266e86246932266bad29b06668b5371acbd6d3de1b3035e7
+    maxDiskUsage: 512MB
+    resources:
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits: { cpu: "500m", memory: "512Mi" }
+  kubeStateMetrics:
+    image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b
+    resources:
+      requests: { cpu: "20m", memory: "64Mi" }
+      limits: { cpu: "200m", memory: "256Mi" }
+  nodeExporter:
+    image: prom/node-exporter:v1.12.1@sha256:1b4e4438faca4dd7e001dd445d161a4a2091b0fededa84093b3a8dfeae1f1be0
+    resources:
+      requests: { cpu: "20m", memory: "32Mi" }
+      limits: { cpu: "200m", memory: "128Mi" }
+
+logs:
+  enabled: true
+  vector:
+    image: timberio/vector:0.61.0-distroless-libc@sha256:1a3451978644d5cd4b99a0b28c990791e2f7e1efbea4184122f1c59a56448143
+    dataDir: /var/lib/vector-orchard
+    bufferEvents: 20000
+    throttle:
+      eventsPerSecond: 2000
+    resources:
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits: { cpu: "500m", memory: "512Mi" }

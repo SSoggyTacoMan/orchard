@@ -1,0 +1,80 @@
+{{- if .Values.admissionPolicies.enabled }}
+{{- $ap := .Values.admissionPolicies }}
+{{- $ns := .Values.namespace }}
+{{- $issuers := list }}
+{{- if .Values.tenant.certClusterIssuer }}{{- $issuers = append $issuers .Values.tenant.certClusterIssuer }}{{- end }}
+{{- range $ap.extraIssuers }}{{- $issuers = append $issuers . }}{{- end }}
+{{- $runtimeClass := "" }}
+{{- $deviceRuntimes := list }}
+{{- range .Values.devices.classes }}{{- if .runtimeClassName }}{{- $deviceRuntimes = append $deviceRuntimes (printf "%s=%s" .resource .runtimeClassName) }}{{- end }}{{- end }}
+{{- if and .Values.tenantSandbox.enabled .Values.tenantSandbox.runtimeClassName }}{{- $runtimeClass = .Values.tenantSandbox.runtimeClassName }}{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orchard-tenant-policy
+  namespace: {{ $ns }}
+  labels:
+    {{- include "member.labels" (dict "root" $ "name" "admission-policies") | nindent 4 }}
+data:
+  serverUser: {{ include "member.serverUser" . | quote }}
+  ingressClass: {{ $ap.ingressClass | default .Values.tenant.ingressClass | default "" | quote }}
+  allowedIssuers: {{ join "," $issuers | quote }}
+  storageClasses: {{ join "," $ap.storageClasses | quote }}
+  allowNodePort: {{ ternary "false" "true" (eq (toString .Values.tenant.nodePortExposure) "false") | quote }}
+  allowLoadBalancer: "true"
+  runtimeClass: {{ $runtimeClass | quote }}
+  databaseRuntimeClass: {{ .Values.databases.runtimeClassName | default "" | quote }}
+  deviceRuntimeClasses: {{ join "," $deviceRuntimes | quote }}
+  protectionProxyIPs: {{ $ap.protectionProxyIPs | default "" | quote }}
+  tenantSecretsRole: {{ .Values.identity.tenantSecretsRole | quote }}
+  pgImagePrefixes: {{ join "," $ap.pgImagePrefixes | quote }}
+  pgPreloadLibraries: {{ join "," $ap.pgPreloadLibraries | quote }}
+---
+{{ .Files.Get "policies/orchard-tenant-policies.yaml" }}
+{{- $selectors := list (dict "suffix" "" "key" "orchard.my/managed") (dict "suffix" "-legacy" "key" "orchard.dev/managed") }}
+{{- $bindings := list
+  (dict "name" "orchard-tenant-pods" "param" false "actions" $ap.validationActions)
+  (dict "name" "orchard-tenant-pods-hardening" "param" true "actions" $ap.hardeningActions)
+  (dict "name" "orchard-tenant-services" "param" true "actions" $ap.validationActions)
+  (dict "name" "orchard-tenant-endpointslices" "param" true "actions" $ap.validationActions)
+  (dict "name" "orchard-tenant-ingresses" "param" true "actions" $ap.validationActions)
+  (dict "name" "orchard-tenant-pvcs" "param" true "actions" $ap.validationActions)
+  (dict "name" "orchard-tenant-networkpolicies" "param" false "actions" $ap.validationActions)
+  (dict "name" "orchard-tenant-rolebindings" "param" true "actions" $ap.validationActions)
+  (dict "name" "orchard-tenant-cnpg-clusters" "param" true "actions" $ap.validationActions)
+}}
+{{- range $b := $bindings }}
+{{- range $sel := $selectors }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $b.name }}{{ $sel.suffix }}
+  labels:
+    {{- include "member.labels" (dict "root" $ "name" "admission-policies") | nindent 4 }}
+spec:
+  policyName: {{ $b.name }}
+  {{- if $b.param }}
+  paramRef:
+    name: orchard-tenant-policy
+    namespace: {{ $ns }}
+    parameterNotFoundAction: Allow
+  {{- end }}
+  validationActions: {{ toJson $b.actions }}
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - { key: {{ $sel.key }}, operator: Exists }
+{{- end }}
+{{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: orchard-managed-namespaces
+  labels:
+    {{- include "member.labels" (dict "root" $ "name" "admission-policies") | nindent 4 }}
+spec:
+  policyName: orchard-managed-namespaces
+  validationActions: {{ toJson $ap.validationActions }}
+{{- end }}
