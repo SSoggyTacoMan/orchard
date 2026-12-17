@@ -1,6 +1,6 @@
 {
-  "apps/server": "2.101.0",
-  "apps/frontend": "1.93.0",
+  "apps/server": "2.101.1",
+  "apps/frontend": "1.93.1",
   "apps/gateway": "0.2.2",
   "apps/cli": "0.47.0",
   "apps/r2-proxy": "0.8.1",
@@ -10,7 +10,7 @@
   "grafts/greenhouse": "1.5.8",
   "grafts/announcements": "0.4.0",
   "grafts/forum": "1.2.0",
-  "packages/graft-sdk": "1.4.2",
+  "packages/graft-sdk": "1.4.3",
   "packages/graft-ui": "1.1.1",
   "infra/images/sandbox": "1.1.2",
   "releases/ui": "3.0.0"

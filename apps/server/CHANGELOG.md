@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.101.1](https://github.com/hackclub/orchard/compare/server/v2.101.0...server/v2.101.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump vite and semver past audit advisories ([458e2e4](https://github.com/hackclub/orchard/commit/458e2e41ef0a949026fcb54ddfece2227101a783))
+* **server:** don't call unchecked domains off-orchard ([4bfc744](https://github.com/hackclub/orchard/commit/4bfc744fbde4d5534c7585a03c25d25f9dd1e78f))
+* **server:** trust the cloudflare record over the probe ([c54fb75](https://github.com/hackclub/orchard/commit/c54fb75a01c4a3c1786f90c98e90d5ba6743b885))
+
 ## [2.101.0](https://github.com/hackclub/orchard/compare/server/v2.100.0...server/v2.101.0) (2026-12-17)
 
 

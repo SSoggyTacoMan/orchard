@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.93.1](https://github.com/hackclub/orchard/compare/frontend/v1.93.0...frontend/v1.93.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump vite and semver past audit advisories ([458e2e4](https://github.com/hackclub/orchard/commit/458e2e41ef0a949026fcb54ddfece2227101a783))
+* **frontend:** check unchecked edge domains on load ([8ec6c6b](https://github.com/hackclub/orchard/commit/8ec6c6bf5b50698995e25e50e7fed977c33d25b6))
+
 ## [1.93.0](https://github.com/hackclub/orchard/compare/frontend/v1.92.0...frontend/v1.93.0) (2026-12-17)
 
 

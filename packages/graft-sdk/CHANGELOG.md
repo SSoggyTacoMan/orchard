@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.3](https://github.com/hackclub/orchard/compare/graft-sdk/v1.4.2...graft-sdk/v1.4.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* bump vite and semver past audit advisories ([458e2e4](https://github.com/hackclub/orchard/commit/458e2e41ef0a949026fcb54ddfece2227101a783))
+
 ## [1.4.2](https://github.com/hackclub/orchard/compare/graft-sdk/v1.4.1...graft-sdk/v1.4.2) (2026-12-09)
 
 
