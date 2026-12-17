@@ -1,6 +1,6 @@
 import { HttpException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
-import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 
 export interface ApplyItemInput {
   dedupeKey: string;
@@ -50,12 +50,17 @@ export class ApplyExecutorService {
     return res.body;
   }
 
+  private clusterDown(clusterId: string): boolean {
+    if (!this.registry.kc(clusterId)) return true;
+    return clusterId !== HOME_CLUSTER && this.registry.status(clusterId) === 'unreachable';
+  }
+
   async execute(item: ApplyItemInput): Promise<ApplyResult> {
     let clusterId: string | null = null;
     try {
       clusterId = await this.clusterFor(item.manifest, item.clusterId);
-      if (!this.registry.kc(clusterId)) {
-        const error = `cluster ${this.registry.name(clusterId)} is not connected`;
+      if (this.clusterDown(clusterId)) {
+        const error = `cluster ${this.registry.name(clusterId)} is not reachable`;
         this.logger.warn(`apply ${item.dedupeKey} waiting: ${error}`);
         return { ok: false, unavailable: true, error };
       }
@@ -89,9 +94,9 @@ export class ApplyExecutorService {
         ok: false,
         terminal,
         unavailable:
-          error instanceof ServiceUnavailableException &&
           clusterId !== null &&
-          !this.registry.kc(clusterId),
+          ((error instanceof ServiceUnavailableException && this.clusterDown(clusterId)) ||
+            (clusterId !== HOME_CLUSTER && code === undefined)),
         error: message
       };
     }

@@ -269,6 +269,59 @@ test('the apply executor never falls back to home for a disconnected cluster', a
   assert.deepEqual(applied, []);
 });
 
+test('the apply executor waits on an unreachable member that still has a client', async () => {
+  const memberKc = {
+    makeApiClient: () => ({
+      patch: async () => {
+        throw Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' });
+      }
+    })
+  };
+  const executor = new ApplyExecutorService(
+    fakeClusterRegistry(
+      { makeApiClient: () => ({}) },
+      {
+        namespaces: { 'acme-web': 'fra' },
+        members: { fra: { kc: memberKc, status: 'unreachable' } }
+      }
+    )
+  );
+  const flagged = await executor.execute({
+    dedupeKey: 'k',
+    opType: 'ssa',
+    manifest: {
+      apiVersion: 'v1',
+      kind: 'ConfigMap',
+      metadata: { name: 'x', namespace: 'acme-web' }
+    },
+    deploymentId: null
+  });
+  assert.equal(flagged.unavailable, true);
+
+  const ready = new ApplyExecutorService(
+    fakeClusterRegistry(
+      { makeApiClient: () => ({}) },
+      {
+        namespaces: { 'acme-web': 'fra' },
+        members: { fra: { kc: memberKc, status: 'ready' } }
+      }
+    )
+  );
+  const timedOut = await ready.execute({
+    dedupeKey: 'k',
+    opType: 'ssa',
+    manifest: {
+      apiVersion: 'v1',
+      kind: 'ConfigMap',
+      metadata: { name: 'x', namespace: 'acme-web' }
+    },
+    deploymentId: null
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.unavailable, true);
+  assert.notEqual(timedOut.terminal, true);
+});
+
 test('member apply items get a cluster-scoped dedupe key', () => {
   assert.equal(applyDedupeKey('op:x'), 'op:x');
   assert.equal(applyDedupeKey('op:x', 'home'), 'op:x');
