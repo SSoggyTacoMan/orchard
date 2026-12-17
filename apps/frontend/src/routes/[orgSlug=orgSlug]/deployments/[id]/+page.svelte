@@ -78,6 +78,7 @@
 		SlidersHorizontal as TabSettings
 	} from 'lucide-svelte';
 	import SecurityTab from '$lib/components/deployment/SecurityTab.svelte';
+	import { edgeKey } from '$lib/components/deployment/edge/edge-api';
 	import FilesTab from '$lib/components/deployment/FilesTab.svelte';
 	import GraftMount from '$lib/grafts/GraftMount.svelte';
 	import GraftCards from '$lib/grafts/GraftCards.svelte';
@@ -283,6 +284,7 @@
 	function tabFromUrl(url: URL): TabId {
 		const t = url.searchParams.get('tab');
 		if (t === 'metrics') return 'observe';
+		if (t === 'firewall') return 'network';
 		if (t === 'environment') return 'variables';
 		if (t && t in LEGACY_TAB_SECTIONS) return 'settings';
 		return t && visibleTabs.some((s) => s.id === t) ? (t as TabId) : 'overview';
@@ -2766,6 +2768,7 @@
 				const currentId = deploymentId;
 				const relevant = ev.id === currentId || ev.projectId === deployment?.projectId;
 				if (!relevant) return;
+				if (ev.payload?.edge) queryClient.invalidateQueries({ queryKey: edgeKey(currentId) });
 				if (ev.type === 'deployment.metrics') {
 					if (ev.id === currentId) applyMetricsDelta(ev.payload);
 				} else if (ev.type === 'pod.changed') {

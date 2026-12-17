@@ -234,3 +234,71 @@ export function httpStatus(code: number): StatusMeta {
 						: 'neutral';
 	return statusMeta(kind, code ? String(code) : 'No response');
 }
+
+export type EdgePathState =
+	| 'cloudflare'
+	| 'direct'
+	| 'vercel'
+	| 'elsewhere'
+	| 'unresolved'
+	| 'unknown';
+
+export function edgePathStatus(path: EdgePathState): StatusMeta {
+	switch (path) {
+		case 'cloudflare':
+			return meta('success', 'Cloudflare');
+		case 'vercel':
+			return meta('success', 'Vercel');
+		case 'direct':
+			return meta('neutral', 'Direct');
+		case 'elsewhere':
+			return meta('warning', 'Elsewhere');
+		case 'unresolved':
+			return meta('warning', 'Not resolving');
+		default:
+			return meta('neutral', 'Unknown');
+	}
+}
+
+export type EdgeHealthState =
+	| 'direct'
+	| 'failed'
+	| 'setup'
+	| 'applying'
+	| 'unverified'
+	| 'ok'
+	| 'failing';
+
+export function edgeHealthStatus(state: EdgeHealthState): StatusMeta {
+	switch (state) {
+		case 'ok':
+			return meta('success', 'Live');
+		case 'applying':
+			return meta('progress', 'Setting up', true);
+		case 'setup':
+			return meta('warning', 'Add DNS records');
+		case 'failing':
+			return meta('error', 'Check failed');
+		case 'failed':
+			return meta('error', "Couldn't set up");
+		case 'unverified':
+			return meta('neutral', 'Waiting for traffic');
+		default:
+			return meta('neutral', 'Direct');
+	}
+}
+
+export type EdgeRulesState = 'error' | 'applying' | 'off' | 'live';
+
+export function edgeRulesStatus(state: EdgeRulesState): StatusMeta {
+	switch (state) {
+		case 'error':
+			return meta('error', "Couldn't apply");
+		case 'applying':
+			return meta('progress', 'Applying', true);
+		case 'live':
+			return meta('success', 'Live');
+		default:
+			return meta('neutral', 'Off');
+	}
+}

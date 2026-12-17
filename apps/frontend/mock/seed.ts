@@ -138,6 +138,7 @@ function environments(p: MockProject, orgSlug: string): MockEnvironment[] {
 interface DeploymentSpec {
 	name: string;
 	host?: string | null;
+	extraHosts?: string[];
 	repo?: string | null;
 	branch?: string;
 	status?: string;
@@ -195,6 +196,7 @@ export function deployment(p: MockProject, creator: MockUser, s: DeploymentSpec)
 		buildType: s.framework ? 'railpack' : 'dockerfile',
 		framework: s.framework ?? null,
 		host: s.host === undefined ? `${s.name}-${p.slug}.orchard.my` : s.host,
+		extraHosts: s.extraHosts,
 		port: 3000,
 		cpuRequestMilli: s.cpu ?? 500,
 		memoryRequestBytes: (s.memoryMiB ?? 512) * MIB,
@@ -367,7 +369,13 @@ export function seed(): MockState {
 	const deployments: MockDeployment[] = [
 		deployment(hackclubSite, kai, {
 			name: 'web',
-			host: 'hackclub-site.orchard.my',
+			host: 'something.hackclub.com',
+			extraHosts: [
+				'events.hackclub.com',
+				'myapp.example.com',
+				'shop.example.com',
+				'a1b2c3d4.k.hackclub.dev'
+			],
 			framework: 'next',
 			cpu: 1000,
 			memoryMiB: 2048,

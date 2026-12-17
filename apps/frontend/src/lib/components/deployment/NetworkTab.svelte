@@ -21,6 +21,9 @@
 		type PortEntry,
 		type ProtectionMode
 	} from './network/network';
+	import EdgeModals from './edge/EdgeModals.svelte';
+	import EdgeRulesCard from './edge/EdgeRulesCard.svelte';
+	import { EdgeNetwork } from './edge/edge-network.svelte';
 
 	const APP_DOMAIN = env.PUBLIC_APP_DOMAIN ?? '';
 
@@ -165,6 +168,8 @@
 	} = $props();
 
 	const ingresses = $derived<any[]>(deployment.ingresses ?? []);
+
+	const edge = new EdgeNetwork(() => deployment.id);
 	const services = $derived<any[]>(deployment.services ?? []);
 	const entries = $derived(portEntries(deployment.services));
 	const tailnet = $derived({
@@ -356,12 +361,16 @@
 		canEditRedirect={!!onUpdateRedirect}
 		{deletingIngressId}
 		{sharedWith}
+		edge={edge.data ? edge : null}
 		onAdd={() => (showDomainForm = true)}
 		onProtection={openProtection}
 		onRedirect={openRedirect}
 		onDns={openDns}
 		onRemove={askRemoveDomain}
 	/>
+	{#if edge.showRules && edge.data}
+		<EdgeRulesCard edge={edge.data} onSave={(p) => edge.saveRules(p)} />
+	{/if}
 	<PortsCard
 		{entries}
 		{tailnet}
@@ -382,6 +391,8 @@
 		}}
 	/>
 </div>
+
+<EdgeModals {edge} />
 
 <Modal bind:open={openPortOpen} size="sm" closable={false} dismissable labelledby="open-port-title">
 	<div class="open-port">

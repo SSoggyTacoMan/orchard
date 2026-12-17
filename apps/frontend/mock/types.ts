@@ -107,6 +107,7 @@ export interface MockDeployment {
 	framework: string | null;
 	host: string | null;
 	hostPath?: string;
+	extraHosts?: string[];
 	port: number;
 	cpuRequestMilli: number;
 	memoryRequestBytes: number;

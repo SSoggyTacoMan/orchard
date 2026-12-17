@@ -43,6 +43,8 @@
 		gap: 0.5rem;
 		max-width: 18rem;
 		overflow-wrap: anywhere;
+		white-space: normal;
+		text-align: start;
 		margin: 0;
 		padding: 0.3125rem 0.5rem;
 		border: none;

@@ -16,6 +16,7 @@
 		plain = false,
 		keepOpen = false,
 		description = undefined,
+		wrap = false,
 		children,
 		...rest
 	}: {
@@ -31,6 +32,7 @@
 		plain?: boolean;
 		keepOpen?: boolean;
 		description?: string;
+		wrap?: boolean;
 		children?: Snippet;
 		[key: string]: unknown;
 	} = $props();
@@ -66,7 +68,7 @@
 		{#if description}
 			<span class="label label--stack">
 				<span class="label-main">{@render children?.()}</span>
-				<span class="desc">{description}</span>
+				<span class="desc" class:desc--wrap={wrap}>{description}</span>
 			</span>
 		{:else}
 			<span class="label">{@render children?.()}</span>
@@ -83,6 +85,7 @@
 		{href}
 		class="ui-menu-item"
 		class:ui-menu-item--danger={danger}
+		class:ui-menu-item--reason={disabled && !!description}
 		{role}
 		aria-checked={checked}
 		tabindex="-1"
@@ -96,6 +99,7 @@
 		type="button"
 		class="ui-menu-item"
 		class:ui-menu-item--danger={danger}
+		class:ui-menu-item--reason={disabled && !!description}
 		{role}
 		aria-checked={checked}
 		tabindex="-1"
@@ -184,6 +188,15 @@
 		font-size: var(--text-caption);
 		line-height: var(--lh-caption);
 		text-overflow: ellipsis;
+	}
+	.ui-menu-item--reason:disabled .icon,
+	.ui-menu-item--reason:disabled .leading,
+	.ui-menu-item--reason:disabled .label-main {
+		opacity: 0.45;
+	}
+	.desc--wrap {
+		white-space: normal;
+		text-wrap: pretty;
 	}
 	.trailing {
 		display: inline-flex;

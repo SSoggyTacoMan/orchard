@@ -10,6 +10,7 @@
 		icon?: Icon;
 		optionClass?: string;
 		disabled?: boolean;
+		tip?: string;
 	}
 
 	let {
@@ -35,6 +36,7 @@
 	const buttons: Record<string, HTMLButtonElement> = $state({});
 
 	function select(next: string) {
+		if (options.find((o) => o.value === next)?.disabled) return;
 		value = next;
 		onchange?.(next);
 	}
@@ -49,7 +51,8 @@
 		aria-label={iconOnly ? opt.label : opt.hint}
 		class="opt {opt.optionClass ?? ''}"
 		class:opt--active={value === opt.value}
-		disabled={opt.disabled}
+		disabled={opt.disabled && !opt.tip}
+		aria-disabled={opt.disabled && opt.tip ? 'true' : undefined}
 		onclick={() => select(opt.value)}
 	>
 		{#if opt.icon}
@@ -70,7 +73,9 @@
 >
 	<span class="thumb" aria-hidden="true" {@attach stretchIndicator(() => buttons[value])}></span>
 	{#each options as opt (opt.value)}
-		{#if iconOnly}
+		{#if opt.tip}
+			<Tooltip text={opt.tip} placement="bottom">{@render option(opt)}</Tooltip>
+		{:else if iconOnly}
 			<Tooltip text={opt.hint ?? opt.label} placement="bottom">{@render option(opt)}</Tooltip>
 		{:else}
 			{@render option(opt)}
@@ -136,10 +141,11 @@
 			transform var(--spring-press-duration) var(--spring-press),
 			font-variation-settings var(--spring-smooth-duration) var(--spring-smooth);
 	}
-	.opt:active:not(:disabled) {
+	.opt:active:not(:disabled):not([aria-disabled='true']) {
 		transform: scale(0.96);
 	}
-	.opt:disabled {
+	.opt:disabled,
+	.opt[aria-disabled='true'] {
 		opacity: 0.4;
 		cursor: not-allowed;
 	}
@@ -166,7 +172,7 @@
 		border-radius: 999px;
 		corner-shape: round;
 	}
-	.opt:hover,
+	.opt:hover:not([aria-disabled='true']),
 	.opt--active {
 		color: var(--text-default);
 	}

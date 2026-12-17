@@ -21,8 +21,16 @@
 		MenuItem,
 		MenuSeparator,
 		StatusDot,
-		ToneTile
+		ToneTile,
+		Tooltip,
+		edgeHealthStatus
 	} from '$lib/components/ui';
+	import { formatRelativeTime } from '$lib/utils/format';
+	import EdgeMenuItems from '../edge/EdgeMenuItems.svelte';
+	import EdgeProviderPicker from '../edge/EdgeProviderPicker.svelte';
+	import type { EdgeDomain } from '../edge/edge-api';
+	import { domainHealth } from '../edge/edge-health';
+	import type { EdgeNetwork } from '../edge/edge-network.svelte';
 	import Widget from '$lib/components/ui/Widget.svelte';
 	import { statusMeta } from '$lib/components/ui/status';
 	import { ingressUrl } from '$lib/ingress-url';
@@ -38,6 +46,7 @@
 		canEditRedirect,
 		deletingIngressId,
 		sharedWith,
+		edge = null,
 		onAdd,
 		onProtection,
 		onRedirect,
@@ -52,6 +61,7 @@
 		canEditRedirect: boolean;
 		deletingIngressId: string | null;
 		sharedWith: (ingress: any) => string | null;
+		edge?: EdgeNetwork | null;
 		onAdd: () => void;
 		onProtection: (ingress: any) => void;
 		onRedirect: (ingress: any) => void;
@@ -60,6 +70,18 @@
 	} = $props();
 
 	const live = statusMeta('success', 'Live');
+
+	const edgeDomains = $derived(
+		new Map<string, EdgeDomain>((edge?.data?.domains ?? []).map((d) => [d.ingressId, d]))
+	);
+
+	function edgeTip(d: EdgeDomain, detail: string | null) {
+		const at = d.probe?.at ?? d.checkedAt;
+		return [detail, at ? `Checked ${formatRelativeTime(new Date(at))}` : null]
+			.filter((p): p is string => !!p)
+			.map((p) => p.replace(/\.$/, ''))
+			.join('. ');
+	}
 
 	function isCustom(ingress: any) {
 		return !appDomain || !String(ingress.host).endsWith(`.${appDomain}`);
@@ -93,7 +115,12 @@
 				{@const port = portOf(ingress)}
 				{@const shared = sharedWith(ingress)}
 				{@const protection = protectionOf(ingress)}
+				{@const d = edgeDomains.get(ingress.id) ?? null}
+				{@const health = d ? domainHealth(d) : null}
 				<ListRow flush pinned presence title={title(ingress)}>
+					{#snippet titleSuffix()}
+						{#if d?.rulesPaused}<Badge tone="warning">Rules paused</Badge>{/if}
+					{/snippet}
 					{#snippet leading()}
 						{#if ingress.redirectTarget}
 							<ToneTile tone="neutral" solid size={32}
@@ -116,10 +143,25 @@
 								<span class="to"><Server size={11} aria-hidden="true" />Port {port}</span>
 							{/if}
 							{#if shared}<span class="sep">·</span><span>{shared}</span>{/if}
+							{#if d && health && health.state !== 'direct' && health.state !== 'ok'}
+								{@const meta = edgeHealthStatus(health.state)}
+								<span class="sep">·</span>
+								<Tooltip text={edgeTip(d, health.detail) || meta.label} placement="bottom">
+									<span class="edge"><StatusDot {meta} /><span>{meta.label}</span></span>
+								</Tooltip>
+							{/if}
 						</span>
 					{/snippet}
 					{#snippet actions()}
 						<span class="acts">
+							{#if d && edge}
+								<EdgeProviderPicker
+									domain={d}
+									provider={edge.providerOf(d)}
+									disabled={edge.busyId === d.ingressId}
+									onchoose={(next) => edge.choose(d, next)}
+								/>
+							{/if}
 							{#if !ingress.redirectTarget && canProtect}
 								{#if protection === 'none'}
 									<Button
@@ -156,7 +198,8 @@
 										size="sm"
 										icon={Ellipsis}
 										label="{ingress.host} actions"
-										loading={deletingIngressId === ingress.id}
+										loading={deletingIngressId === ingress.id ||
+											(!!d && (edge?.busyId === d.ingressId || edge?.checkingId === d.ingressId))}
 									/>
 								{/snippet}
 								<MenuItem icon={Copy} onclick={() => copy(ingressUrl(ingress))}>Copy link</MenuItem>
@@ -167,6 +210,10 @@
 								{/if}
 								{#if isCustom(ingress)}
 									<MenuItem icon={Globe} onclick={() => onDns(ingress)}>DNS setup…</MenuItem>
+								{/if}
+								{#if d && edge}
+									<MenuSeparator />
+									<EdgeMenuItems domain={d} {edge} />
 								{/if}
 								<MenuSeparator />
 								<MenuItem icon={Trash2} danger onclick={() => onRemove(ingress)}
@@ -201,6 +248,12 @@
 		align-items: center;
 		gap: 0.25rem;
 		margin-right: -0.4375rem;
+	}
+	.edge {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+		pointer-events: auto;
 	}
 	.guard {
 		display: inline-flex;

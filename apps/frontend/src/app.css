@@ -710,6 +710,10 @@ html {
 	cursor: default;
 }
 
+.ui-menu-item--reason:disabled {
+	opacity: 1;
+}
+
 .ui-menu-item--danger,
 .ui-menu-item--danger > svg {
 	color: var(--red-9);

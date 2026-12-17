@@ -155,6 +155,9 @@
 	--mark-codeberg: #2185d0;
 	--mark-gitea: #609926;
 	--mark-bitbucket: #2684ff;
+	--mark-cloudflare: #f38020;
+	--mark-cloudflare-light: #faae40;
+	--mark-vercel: var(--text-default);
 	--toast-fill: var(--bg-raised);
 	--toast-ink: var(--text-default);
 	--toast-muted: var(--text-muted);

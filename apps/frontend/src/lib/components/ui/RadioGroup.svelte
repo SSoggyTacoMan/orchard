@@ -1,5 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import ToneTile from './ToneTile.svelte';
+	import type { StatusKind } from './status';
 	import type { Icon } from './types';
 
 	interface Option {
@@ -8,6 +10,7 @@
 		description?: string;
 		meta?: string;
 		icon?: Icon;
+		tone?: StatusKind | 'accent';
 		disabled?: boolean;
 	}
 
@@ -46,6 +49,7 @@
 <div
 	class="choices choices--{variant}"
 	style:--cols={variant === 'cards' ? cols : undefined}
+	style:--cols-narrow={variant === 'cards' ? Math.min(cols, 2) : undefined}
 	role="radiogroup"
 	aria-label={label}
 	aria-disabled={disabled || undefined}
@@ -65,7 +69,20 @@
 				aria-describedby={opt.description ? `${id}-desc` : undefined}
 				onchange={() => select(opt.value)}
 			/>
-			{#if variant === 'cards'}
+			{#if variant === 'cards' && opt.tone && opt.icon}
+				{@const Glyph = opt.icon}
+				<span class="tile"
+					><ToneTile tone={opt.tone} size={28}><Glyph size={15} strokeWidth={2.25} /></ToneTile
+					></span
+				>
+				<span class="card-head">
+					<span class="title">{opt.label}</span>
+					<span class="dot" aria-hidden="true"></span>
+				</span>
+				{#if opt.meta}<span class="meta">{opt.meta}</span>{/if}
+				{#if opt.description}<span class="desc" id="{id}-desc">{opt.description}</span>{/if}
+				{#if extra}<span class="extra">{@render extra(opt)}</span>{/if}
+			{:else if variant === 'cards'}
 				<span class="card-head">
 					{#if opt.icon}
 						{@const Glyph = opt.icon}
@@ -97,6 +114,11 @@
 		display: grid;
 		grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
 		gap: 0.75rem;
+	}
+	@media (max-width: 48rem) {
+		.choices--cards {
+			grid-template-columns: repeat(var(--cols-narrow), minmax(0, 1fr));
+		}
 	}
 	.native {
 		position: absolute;
@@ -274,6 +296,10 @@
 	}
 	.choices--cards .opt > :not(.native) {
 		position: relative;
+	}
+	.tile {
+		display: flex;
+		margin-bottom: 0.25rem;
 	}
 	.card-head {
 		display: flex;

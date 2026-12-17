@@ -16,6 +16,10 @@
 	import AmountSlider from '$lib/components/ui/AmountSlider.svelte';
 	import GitHostMark, { type GitHost } from '$lib/components/ui/GitHostMark.svelte';
 	const HOSTS: GitHost[] = ['github', 'gitlab', 'codeberg', 'gitea', 'bitbucket', 'generic'];
+	import EdgeProviderMark, {
+		type EdgeProviderId
+	} from '$lib/components/ui/EdgeProviderMark.svelte';
+	const EDGE_PROVIDERS: EdgeProviderId[] = ['direct', 'cloudflare', 'vercel'];
 	import { formatMemory, parseMemory } from '$lib/components/ResourcePicker.svelte';
 
 	const MB = 1024 ** 2;
@@ -363,6 +367,18 @@
 				<GitHostMark {host} />
 				<GitHostMark {host} size={32} />
 				<span>{host}</span>
+			</div>
+		{/each}
+	</div>
+</SectionCard>
+
+<SectionCard title="Edge providers" description="EdgeProviderMark, from the same --mark-* tokens.">
+	<div class="hosts">
+		{#each EDGE_PROVIDERS as provider (provider)}
+			<div class="host">
+				<EdgeProviderMark {provider} />
+				<EdgeProviderMark {provider} size={32} />
+				<span>{provider}</span>
 			</div>
 		{/each}
 	</div>

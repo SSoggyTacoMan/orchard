@@ -459,7 +459,7 @@ export function deploymentDetail(store: Store, d: MockDeployment) {
 		services: [svc],
 		ingresses: ingress(d).map((i) => ({
 			...i,
-			routes: [{ path: d.hostPath ?? '/', serviceName: svc.name, servicePort: 80 }],
+			routes: [{ path: i.path, serviceName: svc.name, servicePort: 80 }],
 			certificateStatus: 'ready',
 			protectionBypassPaths: [],
 			redirectTarget: null,
@@ -1940,9 +1940,19 @@ export function deploymentRoutes(r: Router, { store }: MockContext) {
 		return { ok: true };
 	});
 	r.delete('/projects/:pid/ingresses/:iid', ({ params }) => {
+		const extra = store
+			.deploymentsOf(params.pid)
+			.find((x) => (x.extraHosts ?? []).some((h) => uid(`ing:${x.id}:${h}`) === params.iid));
+		if (extra) {
+			extra.extraHosts = extra.extraHosts!.filter(
+				(h) => uid(`ing:${extra.id}:${h}`) !== params.iid
+			);
+			changed(extra);
+			return { ok: true };
+		}
 		const d = store.deploymentsOf(params.pid).find((x) => uid(`ing:${x.id}`) === params.iid);
 		if (d) {
-			d.host = null;
+			d.host = d.extraHosts?.shift() ?? null;
 			changed(d);
 		}
 		return { ok: true };

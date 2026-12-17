@@ -138,26 +138,25 @@ export function memberRow(store: Store, m: MockMember) {
 
 export function ingress(d: MockDeployment) {
 	if (!d.host) return [];
-	return [
-		{
-			id: uid(`ing:${d.id}`),
-			name: `${d.name}-ingress`,
-			host: d.host,
-			path: d.hostPath ?? '/',
-			pathType: 'Prefix',
-			tlsSecretName: `${d.name}-tls`,
-			entrypoints: ['websecure'],
-			tlsEnabled: true,
-			url: `https://${d.host}`,
-			protectionMode: 'none',
-			deploymentId: d.id,
-			projectId: d.projectId,
-			environmentId: d.environmentId,
-			annotations: {},
-			createdAt: d.createdAt,
-			updatedAt: d.updatedAt
-		}
-	];
+	const hosts = [d.host, ...(d.extraHosts ?? [])];
+	return hosts.map((host, i) => ({
+		id: i === 0 ? uid(`ing:${d.id}`) : uid(`ing:${d.id}:${host}`),
+		name: i === 0 ? `${d.name}-ingress` : `${d.name}-ingress-${i + 1}`,
+		host,
+		path: i === 0 ? (d.hostPath ?? '/') : '/',
+		pathType: 'Prefix',
+		tlsSecretName: i === 0 ? `${d.name}-tls` : `${d.name}-tls-${i + 1}`,
+		entrypoints: ['websecure'],
+		tlsEnabled: true,
+		url: `https://${host}`,
+		protectionMode: 'none',
+		deploymentId: d.id,
+		projectId: d.projectId,
+		environmentId: d.environmentId,
+		annotations: {},
+		createdAt: d.createdAt,
+		updatedAt: d.updatedAt
+	}));
 }
 
 function projectRef(p: MockProject) {

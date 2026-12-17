@@ -1,16 +1,19 @@
 <script lang="ts">
 	import CopyButton from './CopyButton.svelte';
 
-	type DnsEntry = { type: string; name: string; value: string };
+	type DnsEntry = { type: string; name: string; value: string; proxied?: boolean | null };
 
 	let { records, label = 'DNS records' }: { records: DnsEntry[]; label?: string } = $props();
+
+	const proxy = $derived(records.some((r) => typeof r.proxied === 'boolean'));
 </script>
 
-<div class="dns" role="table" aria-label={label}>
+<div class="dns" class:dns--proxy={proxy} role="table" aria-label={label}>
 	<div class="row head" role="row">
 		<span role="columnheader">Type</span>
 		<span role="columnheader">Name</span>
 		<span role="columnheader">Value</span>
+		{#if proxy}<span role="columnheader">Proxied</span>{/if}
 	</div>
 	{#each records as record (`${record.type}:${record.name}:${record.value}`)}
 		<div class="row" role="row">
@@ -23,6 +26,11 @@
 				<span class="value">{record.value}</span>
 				<CopyButton value={record.value} label="Copy value" />
 			</span>
+			{#if proxy}
+				<span class="cell type" role="cell"
+					>{typeof record.proxied === 'boolean' ? String(record.proxied) : ''}</span
+				>
+			{/if}
 		</div>
 	{/each}
 </div>
@@ -38,6 +46,9 @@
 		background: var(--bg-sunken);
 		box-shadow: inset 0 0 0 0.5px var(--border-default);
 	}
+	.dns--proxy {
+		grid-template-columns: max-content minmax(5rem, max-content) minmax(0, 1fr) max-content;
+	}
 	.row {
 		display: grid;
 		grid-column: 1 / -1;
@@ -46,6 +57,9 @@
 		column-gap: 1.25rem;
 		min-height: 2.75rem;
 		padding: 0 0.375rem 0 1rem;
+	}
+	.dns--proxy .row {
+		padding-right: 1rem;
 	}
 	.row + .row {
 		box-shadow: inset 0 1px 0 var(--border-default);
@@ -62,7 +76,7 @@
 		gap: 0.25rem;
 		min-width: 0;
 	}
-	.cell:last-child {
+	.cell:nth-child(3) {
 		justify-content: space-between;
 	}
 	.type {

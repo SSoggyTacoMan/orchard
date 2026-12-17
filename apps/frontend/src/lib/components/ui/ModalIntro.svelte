@@ -6,7 +6,8 @@
 
 	let {
 		id = undefined,
-		icon,
+		icon = undefined,
+		mark = undefined,
 		tone = 'accent',
 		solid = false,
 		title,
@@ -14,7 +15,8 @@
 		children = undefined
 	}: {
 		id?: string;
-		icon: Icon;
+		icon?: Icon;
+		mark?: Snippet;
 		tone?: StatusKind | 'accent';
 		solid?: boolean;
 		title: string;
@@ -26,7 +28,11 @@
 </script>
 
 <div class="intro">
-	<ToneTile {tone} {solid} size={44}><Glyph size={20} strokeWidth={solid ? 2.25 : 2} /></ToneTile>
+	{#if mark}
+		<ToneTile {tone} size={44}>{@render mark()}</ToneTile>
+	{:else if Glyph}
+		<ToneTile {tone} {solid} size={44}><Glyph size={20} strokeWidth={solid ? 2.25 : 2} /></ToneTile>
+	{/if}
 	<div class="copy">
 		<h2 class="title" {id}>{title}</h2>
 		{#if description}<p class="desc">{description}</p>{/if}

@@ -7,12 +7,15 @@
 	import Switch from '$lib/components/ui/Switch.svelte';
 	import ToggleRow from '$lib/components/ui/ToggleRow.svelte';
 	import SegmentedControl from '$lib/components/ui/SegmentedControl.svelte';
+	import TagInput from '$lib/components/ui/TagInput.svelte';
 
 	let seg = $state('day');
 	let on = $state(true);
 	let autoDeploy = $state(false);
 	let name = $state('hackclub-site');
 	let region = $state('fsn1');
+	let ranges = $state(['203.0.113.0/24', '2001:db8::/32']);
+	let rangeError = $state<string | null>(null);
 </script>
 
 <SectionCard title="Inputs">
@@ -47,6 +50,16 @@
 					{ value: 'week', label: '7d' },
 					{ value: 'month', label: '30d' }
 				]}
+			/>
+		</Field>
+		<Field label="IP ranges" error={rangeError} for="g-ranges">
+			<TagInput
+				id="g-ranges"
+				label="IP ranges"
+				bind:values={ranges}
+				bind:error={rangeError}
+				placeholder="Add an address or range"
+				validate={(v) => (/^[0-9a-f.:/]+$/i.test(v) ? null : `${v} isn't an address or range`)}
 			/>
 		</Field>
 		<Field label="Switch">

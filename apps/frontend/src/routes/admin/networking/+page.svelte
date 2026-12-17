@@ -7,6 +7,12 @@
 	import PublicIpSharingToggle from '$lib/components/admin/PublicIpSharingToggle.svelte';
 	import PublicPortsSettings from '$lib/components/admin/PublicPortsSettings.svelte';
 	import AddressesCard from '$lib/components/admin/AddressesCard.svelte';
+	import EdgeCard from '$lib/components/admin/EdgeCard.svelte';
+	import {
+		fetchEdgeStatus,
+		setEdgeKillSwitch,
+		type EdgeStatus
+	} from '$lib/components/deployment/edge/edge-api';
 	import type { SetupOverview } from '$lib/components/setup/setup-overview';
 	import type { DnsReport } from '$lib/components/admin/DnsStatusCard.svelte';
 	import type { TunnelSection, TunnelState } from '$lib/components/admin/TunnelCard.svelte';
@@ -17,6 +23,10 @@
 	let section = $state<TunnelSection | null>(null);
 	let overview = $state<SetupOverview | null>(null);
 	let draft = $state<Record<string, string>>({});
+
+	let edge = $state<EdgeStatus | null>(null);
+	let edgeError = $state<string | null>(null);
+	let switching = $state(false);
 
 	let loading = $state(true);
 	let refreshing = $state(false);
@@ -118,8 +128,35 @@
 		}
 	}
 
+	async function loadEdge() {
+		try {
+			edge = await fetchEdgeStatus();
+			edgeError = null;
+		} catch (e) {
+			edgeError = e instanceof Error ? e.message : "Couldn't load edge status";
+		}
+	}
+
+	async function killSwitch(enabled: boolean) {
+		switching = true;
+		try {
+			edge = await setEdgeKillSwitch(enabled);
+			toasts.add({
+				title: enabled ? 'Kill switch turned on' : 'Kill switch turned off',
+				color: 'success'
+			});
+		} catch (e) {
+			toasts.add({
+				title: e instanceof Error ? e.message : "Couldn't change the kill switch",
+				color: 'error'
+			});
+		} finally {
+			switching = false;
+		}
+	}
+
 	onMount(async () => {
-		await Promise.allSettled([loadDns(), loadTunnel(), loadOverview()]);
+		await Promise.allSettled([loadDns(), loadTunnel(), loadOverview(), loadEdge()]);
 		loading = false;
 	});
 </script>
@@ -135,3 +172,5 @@
 <DomainVerificationToggle />
 
 <TunnelCard state={tunnel} {section} bind:draft {saving} {routing} onSave={save} onRoute={route} />
+
+<EdgeCard status={edge} {loading} error={edgeError} {switching} onKillSwitch={killSwitch} />

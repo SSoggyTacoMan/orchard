@@ -73,15 +73,25 @@
 	const selected = $derived(options.find((o) => o.value === value) ?? null);
 	const shown = $derived(selected?.label ?? (value || null));
 
-	const filtered = $derived(
-		filter && typed
-			? options.filter(
-					(o) =>
-						o.label.toLowerCase().includes(typed.toLowerCase()) ||
-						(o.description?.toLowerCase().includes(typed.toLowerCase()) ?? false)
-				)
-			: options
-	);
+	function rank(o: DropdownOption, needle: string): number {
+		if (o.description?.toLowerCase() === needle) return 0;
+		const words = o.label.toLowerCase().split(/[^\p{L}\p{N}]+/u);
+		return words.some((w) => w.startsWith(needle)) ? 1 : 2;
+	}
+
+	const filtered = $derived.by(() => {
+		if (!filter || !typed) return options;
+		const needle = typed.toLowerCase();
+		return options
+			.filter(
+				(o) =>
+					o.label.toLowerCase().includes(needle) ||
+					(o.description?.toLowerCase().includes(needle) ?? false)
+			)
+			.map((o, i) => ({ o, i, r: rank(o, needle) }))
+			.sort((a, b) => a.r - b.r || a.i - b.i)
+			.map((x) => x.o);
+	});
 	const showCreate = $derived(
 		creatable && !!typed && !options.some((o) => o.value === typed || o.label === typed)
 	);

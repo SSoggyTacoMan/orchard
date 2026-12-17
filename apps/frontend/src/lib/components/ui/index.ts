@@ -19,6 +19,9 @@ export {
 	buildRunStatus,
 	podStatus,
 	previewStatus,
+	edgePathStatus,
+	edgeHealthStatus,
+	edgeRulesStatus,
 	statusMeta,
 	RUN_STATUS_LABELS
 } from './status';
@@ -63,6 +66,7 @@ export { default as Page } from './Page.svelte';
 export { default as Breadcrumbs } from './Breadcrumbs.svelte';
 export { default as Switch } from './Switch.svelte';
 export { default as Textarea } from './Textarea.svelte';
+export { default as TagInput } from './TagInput.svelte';
 export { default as SectionTitle } from './SectionTitle.svelte';
 export { default as Card } from './Card.svelte';
 export { default as Combobox } from './Combobox.svelte';
@@ -79,6 +83,7 @@ export { default as SearchPicker } from './SearchPicker.svelte';
 export { default as AmountSlider } from './AmountSlider.svelte';
 export { default as GitHostMark } from './GitHostMark.svelte';
 export { gitHostOf } from './git-host';
+export { default as EdgeProviderMark } from './EdgeProviderMark.svelte';
 export { default as DisclosureGroup } from './DisclosureGroup.svelte';
 export { default as RowList } from './RowList.svelte';
 export { default as FieldGrid } from './FieldGrid.svelte';
