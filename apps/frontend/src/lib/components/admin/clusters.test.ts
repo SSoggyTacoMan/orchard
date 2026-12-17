@@ -46,6 +46,13 @@ test('toggle drafts map to booleans and blank inherits', () => {
 	assert.equal('ciliumEnabled' in settingsFromDraft(draft), false);
 });
 
+test('ingress controller namespaces sit in the networking card as a list', () => {
+	assert.ok(group('networking').fields.some((f) => f.key === 'ingressNamespaces'));
+	const draft = emptyDraft();
+	draft.ingressNamespaces = ' kube-system , network ,';
+	assert.equal(settingsFromDraft(draft).ingressNamespaces, 'kube-system,network');
+});
+
 test('lists are trimmed and drop blank entries', () => {
 	const draft = emptyDraft();
 	draft.wildcardDomains = ' a.example=tls-a , ,b.example=tls-b ';
@@ -66,19 +73,44 @@ test('cidr validation', () => {
 	assert.ok(cidrError('10.0.0.0/40'));
 });
 
-test('placeholders say what is inherited', () => {
+test('placeholders say what home inherits', () => {
 	assert.equal(settingPlaceholder(field('appDomain'), true), 'Inherits APP_DOMAIN');
-	assert.equal(settingPlaceholder(field('appDomain'), false), 'fra.orchard.my');
-	assert.equal(settingPlaceholder(field('ingressClass'), false), 'Inherits K8S_INGRESS_CLASS');
+	assert.equal(settingPlaceholder(field('ingressClass'), true), 'Inherits K8S_INGRESS_CLASS');
 	assert.equal(
 		settingPlaceholder(field('publicDeploymentDomain'), true),
 		'Inherits PUBLIC_DEPLOYMENT_DOMAIN'
 	);
-	assert.equal(settingPlaceholder(field('publicDeploymentDomain'), false), 'fra.orchard.app');
 	assert.equal(
-		settingPlaceholder(field('tenantRuntimeClass'), false),
+		settingPlaceholder(field('tenantRuntimeClass'), true),
 		'Inherits TENANT_RUNTIME_CLASS'
 	);
+	assert.equal(settingPlaceholder(field('ciliumEnabled'), true), 'Inherits CILIUM_ENABLED');
+	assert.equal(
+		settingPlaceholder(field('ingressNamespaces'), true),
+		'Inherits TENANT_INGRESS_NAMESPACES'
+	);
+});
+
+test('member placeholders show the member default, never an inherited env var', () => {
+	const expected: Record<string, string> = {
+		ingressClass: 'Cluster default',
+		ingressNamespaces: 'network',
+		storageClass: 'Cluster default',
+		tenantRuntimeClass: 'Cluster default',
+		certIssuer: 'None (HTTP only)',
+		publicHttpPort: '80',
+		publicHttpsPort: '443',
+		cnpgOperatorNamespace: 'postgresql',
+		ciliumEnabled: 'Auto-detect',
+		appDomain: 'fra.orchard.my',
+		publicDeploymentDomain: 'fra.orchard.app'
+	};
+	for (const [key, placeholder] of Object.entries(expected)) {
+		assert.equal(settingPlaceholder(field(key), false), placeholder, key);
+	}
+	for (const f of SETTING_FIELDS) {
+		assert.doesNotMatch(settingPlaceholder(f, false), /Inherits/, f.key);
+	}
 });
 
 test('saving one group keeps the other groups at their saved values', () => {

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { env } from '$env/dynamic/public';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import type { Service, ServiceFormState, ServicePortForm } from '$lib/types/deployment';
 	import { Plug } from 'lucide-svelte';
@@ -24,8 +23,6 @@
 	import EdgeModals from './edge/EdgeModals.svelte';
 	import EdgeRulesCard from './edge/EdgeRulesCard.svelte';
 	import { EdgeNetwork } from './edge/edge-network.svelte';
-
-	const APP_DOMAIN = env.PUBLIC_APP_DOMAIN ?? '';
 
 	let {
 		deployment,
@@ -349,12 +346,14 @@
 			redirectOpen = true;
 		}
 	}
+
+	const appDomain = $derived<string>(deployment.appDomain ?? '');
 </script>
 
 <div class="network">
 	<DomainsCard
 		domains={ingresses}
-		appDomain={APP_DOMAIN}
+		{appDomain}
 		{portOf}
 		canAdd={!!deployment.project?.id && domainServiceOptions.length > 0}
 		canProtect={!!onUpdateProtection}
@@ -447,7 +446,7 @@
 	bind:redirectTarget={newDomainRedirectTarget}
 	bind:redirectStatus={newDomainRedirectStatus}
 	bind:advanced={showDomainAdvanced}
-	appDomain={APP_DOMAIN}
+	{appDomain}
 	creating={creatingDomain}
 	error={domainFormError}
 	serviceOptions={domainServiceOptions}

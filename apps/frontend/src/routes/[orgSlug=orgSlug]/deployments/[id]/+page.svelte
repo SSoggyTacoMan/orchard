@@ -149,7 +149,6 @@
 		AppSettings
 	} from '$lib/components/deployment';
 
-	const APP_DOMAIN = env.PUBLIC_APP_DOMAIN ?? '';
 	const INGRESS_CNAME = env.PUBLIC_INGRESS_CNAME ?? '';
 
 	interface Deployment {
@@ -164,6 +163,7 @@
 		availableReplicas: number;
 		image?: string;
 		namespace?: string;
+		appDomain?: string | null;
 		env?: Array<{ key: string; value: string }>;
 		volumes?: Volume[];
 		pods?: Pod[];
@@ -1926,11 +1926,12 @@
 	];
 
 	function generateRandomDomainForNew() {
-		if (!APP_DOMAIN) return;
+		const appDomain = deployment?.appDomain;
+		if (!appDomain) return;
 		const adjective = SLUG_ADJECTIVES[Math.floor(Math.random() * SLUG_ADJECTIVES.length)];
 		const noun = SLUG_NOUNS[Math.floor(Math.random() * SLUG_NOUNS.length)];
 		const number = Math.floor(Math.random() * 90) + 10;
-		newDomainHost = `${adjective}-${noun}-${number}.${APP_DOMAIN}`;
+		newDomainHost = `${adjective}-${noun}-${number}.${appDomain}`;
 	}
 
 	async function checkDomainDns(domain: string): Promise<{

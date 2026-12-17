@@ -33,6 +33,7 @@ const ID_PATTERN = /^[a-z]([a-z0-9-]{0,22}[a-z0-9])?$/;
 
 const SETTING_KEYS = new Set([
 	'ingressClass',
+	'ingressNamespaces',
 	'storageClass',
 	'certIssuer',
 	'appDomain',
@@ -87,6 +88,9 @@ export function seedClusters(): MockCluster[] {
 				publicDeploymentDomain: 'fra.orchard.app',
 				wildcardDomains: 'fra.orchard.my=wildcard-fra-tls',
 				ingressCname: 'lb.fra.orchard.my',
+				ingressClass: 'traefik',
+				ingressNamespaces: 'traefik',
+				certIssuer: 'letsencrypt-prod',
 				storageClass: 'hcloud-volumes',
 				backupProxyEndpoint: 'https://backups.orchard.my',
 				tenantRuntimeClass: 'gvisor',

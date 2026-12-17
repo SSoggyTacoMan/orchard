@@ -61,7 +61,6 @@
 		fieldError,
 		groupDirty,
 		groupValid,
-		inherits,
 		joinList,
 		mergeGroup,
 		plural,
@@ -302,7 +301,7 @@
 
 	function toggleOptions(field: SettingField, isHome: boolean) {
 		return [
-			{ value: '', label: inherits(field, isHome) ? `Inherits ${field.env}` : 'Off' },
+			{ value: '', label: settingPlaceholder(field, isHome) },
 			{ value: 'on', label: 'On' },
 			{ value: 'off', label: 'Off' }
 		];

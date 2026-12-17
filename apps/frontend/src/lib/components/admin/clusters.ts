@@ -14,6 +14,7 @@ export function memberChartInstall(clusterId: string): string {
 
 export interface ClusterSettings {
 	ingressClass?: string;
+	ingressNamespaces?: string;
 	storageClass?: string;
 	certIssuer?: string;
 	appDomain?: string;
@@ -58,7 +59,7 @@ export interface SettingField {
 	label: string;
 	kind: SettingKind;
 	env: string;
-	local: boolean;
+	memberDefault?: string;
 	example: string;
 	mono?: boolean;
 }
@@ -79,16 +80,24 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Ingress class',
 				kind: 'text',
 				env: 'K8S_INGRESS_CLASS',
-				local: false,
+				memberDefault: 'Cluster default',
 				example: 'traefik',
 				mono: true
+			},
+			{
+				key: 'ingressNamespaces',
+				label: 'Ingress controller namespaces',
+				kind: 'list',
+				env: 'TENANT_INGRESS_NAMESPACES',
+				memberDefault: 'network',
+				example: 'network'
 			},
 			{
 				key: 'certIssuer',
 				label: 'Certificate issuer',
 				kind: 'text',
 				env: 'CERT_CLUSTER_ISSUER',
-				local: false,
+				memberDefault: 'None (HTTP only)',
 				example: 'letsencrypt-prod',
 				mono: true
 			},
@@ -97,7 +106,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'App domain',
 				kind: 'text',
 				env: 'APP_DOMAIN',
-				local: true,
 				example: 'fra.orchard.my',
 				mono: true
 			},
@@ -106,7 +114,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Public deployment domain',
 				kind: 'text',
 				env: 'PUBLIC_DEPLOYMENT_DOMAIN',
-				local: true,
 				example: 'fra.orchard.app',
 				mono: true
 			},
@@ -115,7 +122,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Wildcard certificates',
 				kind: 'list',
 				env: 'PLATFORM_WILDCARD_DOMAINS',
-				local: true,
 				example: 'fra.orchard.my=wildcard-tls'
 			},
 			{
@@ -123,7 +129,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Wildcard certificate namespace',
 				kind: 'text',
 				env: 'WILDCARD_TLS_SOURCE_NAMESPACE',
-				local: true,
 				example: 'cert-manager',
 				mono: true
 			},
@@ -132,7 +137,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Public IP',
 				kind: 'text',
 				env: 'PUBLIC_EXPOSURE_IP',
-				local: true,
 				example: '203.0.113.10',
 				mono: true
 			},
@@ -141,7 +145,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Ingress CNAME',
 				kind: 'text',
 				env: 'INGRESS_CNAME',
-				local: true,
 				example: 'lb.fra.orchard.my',
 				mono: true
 			},
@@ -150,7 +153,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'HTTP port',
 				kind: 'port',
 				env: 'PUBLIC_HTTP_PORT',
-				local: false,
+				memberDefault: '80',
 				example: '80',
 				mono: true
 			},
@@ -159,7 +162,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'HTTPS port',
 				kind: 'port',
 				env: 'PUBLIC_HTTPS_PORT',
-				local: false,
+				memberDefault: '443',
 				example: '443',
 				mono: true
 			}
@@ -174,7 +177,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Storage class',
 				kind: 'text',
 				env: 'K8S_STORAGE_CLASS',
-				local: false,
+				memberDefault: 'Cluster default',
 				example: 'fast-ssd',
 				mono: true
 			}
@@ -189,7 +192,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Registry project',
 				kind: 'text',
 				env: 'REGISTRY_PROJECT',
-				local: true,
 				example: 'orchard-fra',
 				mono: true
 			}
@@ -204,7 +206,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'CloudNativePG namespace',
 				kind: 'text',
 				env: 'CNPG_OPERATOR_NAMESPACE',
-				local: false,
+				memberDefault: 'postgresql',
 				example: 'cnpg-system',
 				mono: true
 			},
@@ -213,7 +215,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Backup proxy',
 				kind: 'text',
 				env: 'BACKUP_PROXY_ENDPOINT',
-				local: true,
 				example: 'https://backups.orchard.my',
 				mono: true
 			}
@@ -228,7 +229,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Cilium policies',
 				kind: 'toggle',
 				env: 'CILIUM_ENABLED',
-				local: false,
+				memberDefault: 'Auto-detect',
 				example: ''
 			},
 			{
@@ -236,7 +237,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Tenant runtime class',
 				kind: 'text',
 				env: 'TENANT_RUNTIME_CLASS',
-				local: false,
+				memberDefault: 'Cluster default',
 				example: 'gvisor',
 				mono: true
 			},
@@ -245,7 +246,6 @@ export const SETTING_GROUPS: SettingGroup[] = [
 				label: 'Extra denied ranges',
 				kind: 'list',
 				env: 'PLATFORM_EXTRA_DENY_CIDRS',
-				local: true,
 				example: '203.0.113.0/24'
 			}
 		]
@@ -256,12 +256,9 @@ export const SETTING_FIELDS: SettingField[] = SETTING_GROUPS.flatMap((g) => g.fi
 
 export type SettingsDraft = Record<ClusterSettingKey, string>;
 
-export function inherits(field: SettingField, isHome: boolean): boolean {
-	return isHome || !field.local;
-}
-
 export function settingPlaceholder(field: SettingField, isHome: boolean): string {
-	return inherits(field, isHome) ? `Inherits ${field.env}` : field.example;
+	if (isHome) return `Inherits ${field.env}`;
+	return field.memberDefault ?? field.example;
 }
 
 export function emptyDraft(): SettingsDraft {

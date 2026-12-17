@@ -381,6 +381,7 @@ export function deploymentDetail(store: Store, d: MockDeployment) {
 		projectId: d.projectId,
 		environmentId: d.environmentId,
 		namespace: namespaceOf(store, d),
+		appDomain: 'apps.example.com',
 		buildStep: d.buildStep,
 		buildStepTimestamps: d.buildStepTimestamps,
 		buildLogs: d.buildLogs,
