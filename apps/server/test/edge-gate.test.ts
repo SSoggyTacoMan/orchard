@@ -62,7 +62,7 @@ test('cloudflare locks only list applied hosts, kill switch turns enforce into o
   assert.equal(killed['observe-cloudflare'], 'locked.example.com\nwatch.example.com\n');
 });
 
-test('vercel: the token keys on the origin, locks cover origin and public domain', () => {
+test('vercel: the token keys on the origin and each public domain, locks cover both', () => {
   const data = renderGate(
     [],
     [
@@ -75,7 +75,10 @@ test('vercel: the token keys on the origin, locks cover origin and public domain
     ],
     false
   );
-  assert.equal(data['vercel.map'], `abc.k.hackclub.dev ${HASH}\n`);
+  assert.equal(
+    data['vercel.map'],
+    `abc.k.hackclub.dev ${HASH}\nshop.example.com ${HASH}\nwww.example.com ${HASH}\n`
+  );
   assert.equal(data['vercel-hosts'], 'abc.k.hackclub.dev\nshop.example.com\nwww.example.com\n');
   assert.equal(data['lock-vercel'], 'abc.k.hackclub.dev\nwww.example.com\n');
   assert.equal(data['observe-vercel'], 'shop.example.com\n');

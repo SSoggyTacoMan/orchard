@@ -74,6 +74,7 @@ export function renderGate(rows: GateRow[], vercel: GateVercel[], killSwitch: bo
     let strongest: LockMode = 'off';
     for (const d of domains) {
       vercelHosts.add(d.host);
+      vercelMap.set(d.host, project.tokenHash);
       place(d.host, d.lockMode, lockVercel, observeVercel);
       if (LOCK_RANK[d.lockMode] > LOCK_RANK[strongest]) strongest = d.lockMode;
     }

@@ -10,6 +10,7 @@ import {
   VercelApiError,
   VERCEL_CNAME,
   VERCEL_PROJECT_PREFIX,
+  vercelHosts,
   type VercelDomain,
   type VercelDomainConfig
 } from './vercel.client';
@@ -68,9 +69,9 @@ export function tenantMessage(e: unknown): string {
   return VERCEL_FAILED;
 }
 
-export function deployedHash(originHost: string, tokenHash: string): string {
+export function deployedHash(originHost: string, tokenHash: string, hosts: string[]): string {
   return createHash('sha256')
-    .update(`${normalizeHost(originHost)}\0${tokenHash}`)
+    .update(`${normalizeHost(originHost)}\0${tokenHash}\0${vercelHosts(hosts).join(',')}`)
     .digest('hex');
 }
 
@@ -282,9 +283,10 @@ export class EdgeVercelSync {
       update: { projectId: project.id, originHost: origin, tokenSealed, tokenHash }
     });
 
-    const wanted = deployedHash(origin, tokenHash);
+    const hosts = domains.map((d) => d.host);
+    const wanted = deployedHash(origin, tokenHash, hosts);
     if (row.deployedHash !== wanted) {
-      const deployment = await this.vercel.deploy(project, origin);
+      const deployment = await this.vercel.deploy(project, origin, hosts);
       await this.waitReady(deployment.id);
       await this.prisma.edgeVercelProject.update({
         where: { deploymentId },

@@ -391,16 +391,34 @@ test('cloudflare helpers: wildcard candidates stay inside the zone, rule express
   assert.equal(originRuleExpression(), 'http.host in $orchard_edge');
 });
 
-test('vercel.json uses the documented routes transform with an env token', () => {
-  const parsed = JSON.parse(vercelConfig('app.k.hackclub.dev'));
-  assert.equal(parsed.routes[0].dest, 'https://app.k.hackclub.dev/$1');
-  assert.deepEqual(parsed.routes[0].transforms[0], {
-    type: 'request.headers',
-    op: 'set',
-    target: { key: 'x-orchard-origin' },
-    args: '$ORCHARD_ORIGIN_TOKEN',
-    env: ['ORCHARD_ORIGIN_TOKEN']
-  });
+test('vercel.json routes each public domain with the env token and its own host', () => {
+  const parsed = JSON.parse(
+    vercelConfig('app.k.hackclub.dev', ['WWW.example.com.', 'shop.example.com', 'x"y.com'])
+  );
+  assert.equal(parsed.routes.length, 3);
+  assert.deepEqual(
+    parsed.routes.slice(0, 2).map((r: { has: { value: string }[] }) => r.has[0].value),
+    ['shop.example.com', 'www.example.com']
+  );
+  const www = parsed.routes[1];
+  assert.deepEqual(www.has, [{ type: 'host', value: 'www.example.com' }]);
+  assert.equal(www.dest, 'https://app.k.hackclub.dev/$1');
+  assert.deepEqual(www.transforms, [
+    {
+      type: 'request.headers',
+      op: 'set',
+      target: { key: 'x-orchard-origin' },
+      args: '$ORCHARD_ORIGIN_TOKEN',
+      env: ['ORCHARD_ORIGIN_TOKEN']
+    },
+    {
+      type: 'request.headers',
+      op: 'set',
+      target: { key: 'x-orchard-host' },
+      args: 'www.example.com'
+    }
+  ]);
+  assert.deepEqual(parsed.routes[2], { src: '/(.*)', status: 404 });
 });
 
 test('vercel records: CNAME for subdomains, A for apex, TXT for verification', () => {
@@ -448,8 +466,15 @@ test('vercel project names and deploy hashes are deterministic', () => {
     vercelProjectName('0f8fad5b-d9cb-469f-a165-70867728950e'),
     'orchard-edge-0f8fad5b-d9cb-469f-a165-70867728950e'
   );
-  assert.equal(deployedHash('A.example.com.', 'x'), deployedHash('a.example.com', 'x'));
-  assert.notEqual(deployedHash('a.example.com', 'x'), deployedHash('a.example.com', 'y'));
+  assert.equal(
+    deployedHash('A.example.com.', 'x', ['b.com', 'A.com']),
+    deployedHash('a.example.com', 'x', ['a.com', 'b.com'])
+  );
+  assert.notEqual(deployedHash('a.example.com', 'x', []), deployedHash('a.example.com', 'y', []));
+  assert.notEqual(
+    deployedHash('a.example.com', 'x', ['a.com']),
+    deployedHash('a.example.com', 'x', ['a.com', 'b.com'])
+  );
 });
 
 test('leaf parsing: first certificate only, refuses CAs and missing keys', () => {

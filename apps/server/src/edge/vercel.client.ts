@@ -2,12 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { InstanceConfigService } from '../instance-config/instance-config.service';
 import { EDGE } from '../instance-config/instance-config.sections';
 import type { VercelFirewall } from './vercel-firewall';
+import { isPlainHost, normalizeHost } from './detect';
 
 const API = 'https://api.vercel.com';
 const TIMEOUT_MS = 15_000;
 export const VERCEL_PROJECT_PREFIX = 'orchard-edge-';
 export const VERCEL_TOKEN_ENV = 'ORCHARD_ORIGIN_TOKEN';
 export const VERCEL_HEADER = 'x-orchard-origin';
+export const VERCEL_HOST_HEADER = 'x-orchard-host';
 export const VERCEL_CNAME = 'cname.vercel-dns.com';
 
 export class VercelApiError extends Error {
@@ -43,28 +45,33 @@ export interface VercelDeployment {
   readyState: string;
 }
 
-export function vercelConfig(destinationHost: string): string {
-  return JSON.stringify(
-    {
-      routes: [
-        {
-          src: '/(.*)',
-          dest: `https://${destinationHost}/$1`,
-          transforms: [
-            {
-              type: 'request.headers',
-              op: 'set',
-              target: { key: VERCEL_HEADER },
-              args: `$${VERCEL_TOKEN_ENV}`,
-              env: [VERCEL_TOKEN_ENV]
-            }
-          ]
-        }
-      ]
-    },
-    null,
-    2
-  );
+export function vercelHosts(hosts: string[]): string[] {
+  return [...new Set(hosts.map(normalizeHost).filter(isPlainHost))].sort();
+}
+
+export function vercelConfig(destinationHost: string, hosts: string[]): string {
+  const routes: object[] = vercelHosts(hosts).map((host) => ({
+    src: '/(.*)',
+    has: [{ type: 'host', value: host }],
+    dest: `https://${destinationHost}/$1`,
+    transforms: [
+      {
+        type: 'request.headers',
+        op: 'set',
+        target: { key: VERCEL_HEADER },
+        args: `$${VERCEL_TOKEN_ENV}`,
+        env: [VERCEL_TOKEN_ENV]
+      },
+      {
+        type: 'request.headers',
+        op: 'set',
+        target: { key: VERCEL_HOST_HEADER },
+        args: host
+      }
+    ]
+  }));
+  routes.push({ src: '/(.*)', status: 404 });
+  return JSON.stringify({ routes }, null, 2);
 }
 
 @Injectable()
@@ -160,12 +167,16 @@ export class EdgeVercelClient {
     });
   }
 
-  async deploy(project: VercelProject, destinationHost: string): Promise<VercelDeployment> {
+  async deploy(
+    project: VercelProject,
+    destinationHost: string,
+    hosts: string[]
+  ): Promise<VercelDeployment> {
     return this.must<VercelDeployment>('POST', '/v13/deployments?skipAutoDetectionConfirmation=1', {
       name: project.name,
       project: project.id,
       target: 'production',
-      files: [{ file: 'vercel.json', data: vercelConfig(destinationHost) }],
+      files: [{ file: 'vercel.json', data: vercelConfig(destinationHost, hosts) }],
       projectSettings: {
         framework: null,
         buildCommand: null,
