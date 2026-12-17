@@ -49,7 +49,34 @@ On the member cluster, install the same prerequisites as for the home cluster:
 ## Connect a member cluster
 
 1. Go to **Instance admin** > **Clusters**, and choose an id for the cluster, such as `fra`. The id cannot change later.
-2. On the member cluster, install the `orchard-member` Helm chart with that id, at the same version as the home cluster's `orchard` chart. Install it in the namespace that Orchard runs in on the home cluster, `orchard` by default.
+2. To send the member's metrics and logs to the home cluster, give it an ingest token. Skip this step if you leave metrics and logs out. On the home cluster, create the token in the metrics namespace, `orchard-metrics` by default:
+
+   ```bash
+   INGEST_TOKEN=$(openssl rand -hex 32)
+   kubectl -n orchard-metrics create secret generic orchard-ingest-fra \
+     --from-literal=token="$INGEST_TOKEN"
+   ```
+
+   Then list the member in the home cluster's `orchard` chart values and upgrade the release:
+
+   ```yaml
+   metrics:
+     memberIngest:
+       enabled: true
+       ingress:
+         host: ingest.example.com
+         tls:
+           issuerRef: { name: <CLUSTER_ISSUER> }
+       clusters:
+         - clusterId: fra
+           tokenSecretRef: { name: orchard-ingest-fra, key: token }
+   ```
+
+   The home cluster labels every series and log line it receives with this token as coming from `fra`, whatever labels the member sends. So a member cannot write data that shows up for apps on another cluster. Each member needs its own token. The member's ingest URLs are `https://ingest.example.com/api/v1/write` for `<REMOTE_WRITE_URL>` and `https://ingest.example.com` for `<LOGS_URL>`, and `$INGEST_TOKEN` is `<INGEST_TOKEN>` in the next step.
+
+   To rotate a token, update the Secret and restart the ingest endpoint with `kubectl -n orchard-metrics rollout restart deployment/vmauth`. To cut a member off, remove it from `clusters` and upgrade. If it was the last member, set `enabled: false` instead.
+
+3. On the member cluster, install the `orchard-member` Helm chart with that id, at the same version as the home cluster's `orchard` chart. Install it in the namespace that Orchard runs in on the home cluster, `orchard` by default.
 
    ```bash
    helm install orchard-member oci://ghcr.io/hackclub/orchard/charts/orchard-member \
@@ -67,18 +94,18 @@ On the member cluster, install the same prerequisites as for the home cluster:
 
    The chart installs the tenant admission policies, the RuntimeClasses and PriorityClass, and a ServiceAccount for Orchard with a long-lived token. It also installs the agents that send metrics and logs to the home cluster.
 
-3. Build a kubeconfig from the ServiceAccount token. The chart prints the commands when the install finishes. The kubeconfig must embed the certificate authority and the token. Orchard does not accept file paths or `exec` plugins.
+4. Build a kubeconfig from the ServiceAccount token. The chart prints the commands when the install finishes. The kubeconfig must embed the certificate authority and the token. Orchard does not accept file paths or `exec` plugins.
 
    The `server` address in the kubeconfig must be one that the home server pods can reach. If `kubectl` on your machine uses `127.0.0.1` or a private address, replace it.
 
-4. In **Instance admin** > **Clusters**, paste the kubeconfig. Orchard checks that it can reach the cluster and records the cluster's identity. If the kubeconfig later points at a different cluster, Orchard stops using it.
-5. Set the cluster settings. A member cluster does not inherit the home cluster's domains, public address or backup proxy endpoint, so set them for each cluster:
+5. In **Instance admin** > **Clusters**, paste the kubeconfig. Orchard checks that it can reach the cluster and records the cluster's identity. If the kubeconfig later points at a different cluster, Orchard stops using it.
+6. Set the cluster settings. A member cluster does not inherit the home cluster's domains, public address or backup proxy endpoint, so set them for each cluster:
    - Ingress class, storage class and certificate issuer. Use the values you gave the chart.
    - The app domain and wildcard domains for generated URLs.
    - The public IP address or CNAME target of the member's ingress controller. Orchard shows this as the DNS record to add for a custom domain.
    - The backup proxy endpoint, as an address the member's database pods can reach.
    - Whether the member runs Cilium.
-6. Send organizations to the cluster:
+7. Send organizations to the cluster:
    - To place one organization, go to **Instance admin** > **Organizations**, select the organization, and choose the cluster. Do this before the organization creates projects.
    - To place every new organization that is not pinned, make the cluster the default.
 

@@ -23,6 +23,7 @@ import {
   type StoragePressureInput
 } from '../../kubernetes/db-stats';
 import { VictoriaMetricsService } from '../../metrics/victoria-metrics.service';
+import { clusterScope } from '../../metrics/store-scope';
 import {
   dataVolumesOf,
   fullerOf,
@@ -686,6 +687,7 @@ export class CnpgConsumer implements OnModuleDestroy {
         primaries
           .filter((p) => p.database.namespace)
           .map((p) => ({
+            clusterId: scope.clusterOf(p.database.namespace!),
             namespace: p.database.namespace!,
             pod: p.name,
             dbName: p.database.dbName
@@ -710,18 +712,28 @@ export class CnpgConsumer implements OnModuleDestroy {
   }
 
   private async statsFromMetrics(
-    primaries: { namespace: string; pod: string; dbName: string }[]
+    primaries: { clusterId: string; namespace: string; pod: string; dbName: string }[]
   ): Promise<Map<string, SampledDbStats>> {
     if (primaries.length === 0) return new Map();
     if (!process.env.VICTORIAMETRICS_URL) return new Map();
     if (Date.now() < this.metricsBackoffUntil) return new Map();
     try {
-      const [size, connections, walPending] = await Promise.all([
-        this.vm.queryInstantVector(DB_STATS_METRIC_QUERIES.size, STATS_QUERY_TIMEOUT_MS),
-        this.vm.queryInstantVector(DB_STATS_METRIC_QUERIES.connections, STATS_QUERY_TIMEOUT_MS),
-        this.vm.queryInstantVector(DB_STATS_METRIC_QUERIES.walPending, STATS_QUERY_TIMEOUT_MS)
-      ]);
-      const sampled = dbStatsFromMetrics(primaries, { size, connections, walPending });
+      const byCluster = new Map<string, typeof primaries>();
+      for (const p of primaries) {
+        byCluster.set(p.clusterId, [...(byCluster.get(p.clusterId) ?? []), p]);
+      }
+      const sampled = new Map<string, SampledDbStats>();
+      for (const [clusterId, members] of byCluster) {
+        const metrics = this.vm.in(clusterScope(clusterId));
+        const [size, connections, walPending] = await Promise.all([
+          metrics.queryInstantVector(DB_STATS_METRIC_QUERIES.size, STATS_QUERY_TIMEOUT_MS),
+          metrics.queryInstantVector(DB_STATS_METRIC_QUERIES.connections, STATS_QUERY_TIMEOUT_MS),
+          metrics.queryInstantVector(DB_STATS_METRIC_QUERIES.walPending, STATS_QUERY_TIMEOUT_MS)
+        ]);
+        for (const [key, stats] of dbStatsFromMetrics(members, { size, connections, walPending })) {
+          sampled.set(key, stats);
+        }
+      }
       const missing = primaries.filter((p) => !sampled.has(`${p.namespace}/${p.pod}`));
       if (missing.length > 0) {
         this.warnStatsFallback(

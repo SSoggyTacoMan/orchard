@@ -134,14 +134,16 @@ test('without a metrics store the sampler never queries one, and after a failure
     statsFallbackWarnedAt: 0,
     metricsBackoffUntil: 0,
     vm: {
-      queryInstantVector: async () => {
-        queries += 1;
-        if (failing) throw new Error('getaddrinfo ENOTFOUND victoriametrics');
-        return [];
-      }
+      in: () => ({
+        queryInstantVector: async () => {
+          queries += 1;
+          if (failing) throw new Error('getaddrinfo ENOTFOUND victoriametrics');
+          return [];
+        }
+      })
     }
   });
-  const primaries = [{ namespace: 'ns', pod: 'pg-1', dbName: 'app' }];
+  const primaries = [{ clusterId: 'home', namespace: 'ns', pod: 'pg-1', dbName: 'app' }];
   try {
     delete process.env.VICTORIAMETRICS_URL;
     assert.equal((await svc.statsFromMetrics(primaries)).size, 0);
@@ -159,6 +161,44 @@ test('without a metrics store the sampler never queries one, and after a failure
     svc.metricsBackoffUntil = Date.now() - 1;
     await svc.statsFromMetrics(primaries);
     assert.ok(queries > afterFailure);
+  } finally {
+    if (prev === undefined) delete process.env.VICTORIAMETRICS_URL;
+    else process.env.VICTORIAMETRICS_URL = prev;
+  }
+});
+
+test("each cluster's databases read only that cluster's series", async () => {
+  const prev = process.env.VICTORIAMETRICS_URL;
+  const asked: (string | null)[] = [];
+  const series = (namespace: string, pod: string, value: number) => ({
+    metric: { namespace, pod, datname: 'app' },
+    value
+  });
+  const byCluster: Record<string, ReturnType<typeof series>[]> = {
+    home: [series('home-ns', 'pg-1', 100)],
+    fra: [series('fra-ns', 'pg-1', 200), series('home-ns', 'pg-1', 999)]
+  };
+  const svc = Object.create(CnpgConsumer.prototype) as any;
+  Object.assign(svc, {
+    logger: { warn() {} },
+    statsFallbackWarnedAt: 0,
+    metricsBackoffUntil: 0,
+    vm: {
+      in: (scope: { clusterId: string | null }) => {
+        asked.push(scope.clusterId);
+        return { queryInstantVector: async () => byCluster[scope.clusterId!] ?? [] };
+      }
+    }
+  });
+  try {
+    process.env.VICTORIAMETRICS_URL = 'http://vm:8428';
+    const sampled = await svc.statsFromMetrics([
+      { clusterId: 'home', namespace: 'home-ns', pod: 'pg-1', dbName: 'app' },
+      { clusterId: 'fra', namespace: 'fra-ns', pod: 'pg-1', dbName: 'app' }
+    ]);
+    assert.deepEqual([...new Set(asked)].sort(), ['fra', 'home']);
+    assert.equal(sampled.get('home-ns/pg-1')?.sizeBytes, 100);
+    assert.equal(sampled.get('fra-ns/pg-1')?.sizeBytes, 200);
   } finally {
     if (prev === undefined) delete process.env.VICTORIAMETRICS_URL;
     else process.env.VICTORIAMETRICS_URL = prev;

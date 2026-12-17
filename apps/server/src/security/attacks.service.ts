@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { VictoriaLogsService } from '../logs/victoria-logs.service';
+import { VictoriaLogsService, type LogsReader } from '../logs/victoria-logs.service';
 import { RequestsService } from '../logs/requests.service';
 import { buildIpCounts, buildIpSeries, buildSuspicious } from '../logs/logsql';
 import {
@@ -86,9 +86,10 @@ export class AttacksService {
     if (!(await this.requests.recorded(deploymentId))) return unrecordedReport();
     const scope = { namespace: d.namespace, app: d.name, start: opts.start, end: opts.end };
     const bucketMs = Math.max(60_000, Math.round((opts.end - opts.start) / 60));
+    const logs = await this.requests.logsFor(d.namespace);
     const [rows, counts] = await Promise.all([
-      this.store.query(buildSuspicious(scope)),
-      this.store.query(buildIpCounts(scope))
+      logs.query(buildSuspicious(scope)),
+      logs.query(buildIpCounts(scope))
     ]);
     const records: AccessRecord[] = rows.map((r) => ({
       t: Date.parse(r._time),
@@ -107,12 +108,13 @@ export class AttacksService {
     );
     const report = {
       recorded: true,
-      ...(await this.withFloods(detected, flooding, scope, bucketMs))
+      ...(await this.withFloods(logs, detected, flooding, scope, bucketMs))
     };
     return opts.canEdit ? report : maskReport(report);
   }
 
   private async withFloods(
+    logs: LogsReader,
     detected: AttackReport,
     flooding: Map<string, number>,
     scope: { namespace: string; app: string; start: number; end: number },
@@ -135,7 +137,7 @@ export class AttacksService {
         }
       }
       const ips = [...flooding.keys()].slice(0, 50);
-      const rows = await this.store.query(buildIpSeries(scope, ips, bucketMs)).catch(() => []);
+      const rows = await logs.query(buildIpSeries(scope, ips, bucketMs)).catch(() => []);
       for (const r of rows) {
         const t = Date.parse(r._time);
         const bucket = series.find((b) => b.t <= t && t < b.t + bucketMs);
