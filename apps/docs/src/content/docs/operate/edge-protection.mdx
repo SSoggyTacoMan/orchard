@@ -33,9 +33,13 @@ Orchard never edits DNS records. It only touches the `orchard_edge` hostname lis
 
 ## Vercel
 
-Set `EDGE_VERCEL_TOKEN` and `EDGE_VERCEL_TEAM_ID`. When a domain switches to Vercel, Orchard creates one Vercel project for the app in that team, generates a token it never shows, deploys a rewrite to the app's own Orchard domain with the token in a header, and adds the domain to the project. The person only adds the DNS record the Network tab shows. Orchard deletes the project when the app's last Vercel domain goes.
+Add a Vercel access token scoped to your team and the team ID in **Admin > Networking > Vercel**, or set `EDGE_VERCEL_TOKEN` and `EDGE_VERCEL_TEAM_ID`. When a domain switches to Vercel, Orchard creates one Vercel project for the app in that team, generates a token it never shows, deploys a rewrite and adds the domain to the project. The person only adds the DNS record the Network tab shows. Orchard deletes the project when the app's last Vercel domain goes.
 
-The rewrite target is the app's generated Orchard domain, so it must point straight at the cluster, not through Cloudflare. Generated domains themselves can't use Vercel.
+The rewrite has one route per domain. Each forwards to the app's generated Orchard domain and adds two headers: the app's token in `X-Orchard-Origin` and the domain in `X-Orchard-Host`. Any other host on the project, including its `vercel.app` address, answers 404.
+
+The ingress controller checks the token against the hash Orchard stored for that domain. When it matches, it routes the request as the domain itself: the app sees its own domain in `Host` and `X-Forwarded-Host`, and the domain's password, login protection and paths apply, not the generated domain's. A token never unlocks another app's domain, and both headers are removed before the request reaches the app. When the token doesn't match, the request is treated as direct traffic to the generated domain.
+
+The generated domain is only where Vercel connects, so it must point straight at the cluster, not through Cloudflare. Generated domains themselves can't use Vercel.
 
 ## Rules
 
@@ -101,5 +105,5 @@ Orchard reports `orchard.edge.cert_days_left`, `orchard.edge.sync_ok`, `orchard.
 - **Every change to the host lists reloads HAProxy**, which ends long-lived HTTP/2 streams. Unlocks apply immediately. Other changes are batched every 10 minutes, at most 6 reloads an hour.
 - **Requests through Cloudflare** time out after 125 seconds and are subject to Cloudflare's upload limits.
 - **Custom hostnames on Cloudflare for SaaS Basic** cannot be wildcards, carry metadata or choose a certificate authority.
-- **Locking a domain to Vercel** also locks the app's generated Orchard domain, because that is where Vercel sends the traffic.
+- **Locking a domain to Vercel** also locks the app's generated Orchard domain, because that is where Vercel connects.
 - **The system `curl` on macOS** cannot present a client certificate over TLS 1.3 to the edge port. Use a `curl` built against OpenSSL to test it by hand.

@@ -203,7 +203,7 @@ Clients can add entries to `X-Forwarded-For`. Trust only the entries your own pr
 
 A domain with [protection](/deploy/protection/) adds a hop. The protection proxy forwards these headers and appends the peer it saw. It removes the [bypass header](/deploy/protection/#skip-protection-from-scripts) before the request reaches your app.
 
-On an instance with [edge protection](/operate/edge-protection/), `X-Orchard-Via` says how the request arrived: `direct`, `cloudflare` or `vercel`. The ingress removes client address headers it can't verify, so `X-Real-IP` is the visitor's address through Cloudflare or Vercel too, and `CF-Connecting-IP` only reaches your app when the request really came through Cloudflare.
+On an instance with [edge protection](/operate/edge-protection/), `X-Orchard-Via` says how the request arrived: `direct`, `cloudflare` or `vercel`. The ingress removes client address headers it can't verify, so `X-Real-IP` is the visitor's address through Cloudflare or Vercel too, and `CF-Connecting-IP` only reaches your app when the request really came through Cloudflare. Through Vercel, your app still sees its own domain in `Host` and `X-Forwarded-Host`, and the domain's protection applies.
 
 To build absolute URLs, use `X-Forwarded-Proto` and `X-Forwarded-Host`. Otherwise, a framework can generate links that point at a pod IP address.
 
