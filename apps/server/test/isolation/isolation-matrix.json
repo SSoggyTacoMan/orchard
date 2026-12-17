@@ -2777,11 +2777,11 @@
     "unseeded": []
   },
   "GET /node-pools": {
-    "class": "own-scope-only",
+    "class": "resource-scoped",
     "auth": "authenticated",
     "handler": "UserNodePoolsController.list",
     "params": [],
-    "queryIds": [],
+    "queryIds": ["projectId"],
     "bodyIds": [],
     "unseeded": []
   },
@@ -4024,7 +4024,7 @@
     "handler": "NodePoolsController.update",
     "params": ["id:unknown"],
     "queryIds": [],
-    "bodyIds": [],
+    "bodyIds": ["clusterId"],
     "unseeded": []
   },
   "PATCH /admin/nodes/:id": {
@@ -4718,7 +4718,7 @@
     "handler": "NodePoolsController.create",
     "params": [],
     "queryIds": [],
-    "bodyIds": [],
+    "bodyIds": ["clusterId"],
     "unseeded": []
   },
   "POST /admin/nodes/:id/assignments/:orgId": {
