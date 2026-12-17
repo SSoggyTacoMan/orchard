@@ -574,14 +574,23 @@ jobs:
           digest=$(sed -n 's/^Digest: //p' <<<"$out")
           [[ "$digest" == sha256:* ]] || { echo "helm push printed no digest"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+          helm package infra/charts/orchard-member -d dist-member --version "$(yq '.version' infra/charts/orchard/Chart.yaml)"
+          out=$(helm push "$(ls dist-member/*.tgz)" oci://ghcr.io/hackclub/orchard/charts 2>&1)
+          echo "$out"
+          member=$(sed -n 's/^Digest: //p' <<<"$out")
+          [[ "$member" == sha256:* ]] || { echo "helm push printed no digest for the member chart"; exit 1; }
+          echo "member_digest=$member" >> "$GITHUB_OUTPUT"
       - name: Sign the chart
         env:
           DIGEST: ${{ steps.chart.outputs.digest }}
+          MEMBER_DIGEST: ${{ steps.chart.outputs.member_digest }}
           GH_TOKEN: ${{ secrets.GHCR_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           echo "$GH_TOKEN" | cosign login ghcr.io -u ${{ vars.GHCR_PUSH_USER || github.actor }} --password-stdin
           cosign sign --yes "ghcr.io/hackclub/orchard/charts/orchard@${DIGEST}"
+          cosign sign --yes "ghcr.io/hackclub/orchard/charts/orchard-member@${MEMBER_DIGEST}"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/hackclub/orchard/charts/orchard
