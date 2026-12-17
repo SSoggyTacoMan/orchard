@@ -517,6 +517,16 @@ jobs:
             --set networkPolicy.enforcer.enabled=true > enforcer.yaml
           test "$(yq -N 'select(.kind == "DaemonSet" and .metadata.name == "kube-router") | .metadata.namespace' enforcer.yaml)" = orchard-netpol
           test "$(yq -N 'select(.kind == "Namespace" and .metadata.name == "orchard-netpol") | .metadata.labels["pod-security.kubernetes.io/enforce"]' enforcer.yaml)" = privileged
+      - name: The member chart lints and renders
+        run: |
+          helm lint infra/charts/orchard-member --set clusterId=ci \
+            --set home.metricsRemoteWriteUrl=https://ingest.example.com/api/v1/write \
+            --set home.logsUrl=https://ingest.example.com
+          helm template orchard-member infra/charts/orchard-member --namespace orchard \
+            --set clusterId=ci \
+            --set home.metricsRemoteWriteUrl=https://ingest.example.com/api/v1/write \
+            --set home.logsUrl=https://ingest.example.com > member.yaml
+          if helm template orchard-member infra/charts/orchard-member --set clusterId=home > /dev/null 2>&1; then exit 1; fi
 
   validate-images:
     needs: changes
