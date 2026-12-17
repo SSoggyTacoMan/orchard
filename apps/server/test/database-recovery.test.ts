@@ -25,6 +25,7 @@ import {
   pluginsWithArchiver,
   BARMAN_PLUGIN
 } from '../src/kubernetes/cnpg-recovery';
+import { fakeClusterRegistry } from './support/cnpg-cluster-registry';
 import { K8sCnpgService } from '../src/kubernetes/k8s-cnpg.service';
 import {
   createRestorePointSql,
@@ -759,6 +760,7 @@ function cnpgWith(cluster: any, opts: { pluginOn: boolean }) {
   const kc = { makeApiClient: () => customApi };
   Object.assign(svc, {
     kubernetes: { kc, ensureKubeConfig() {} },
+    registry: fakeClusterRegistry({ kc }),
     logger: { warn() {}, log() {} },
     prisma: { database: { findFirst: async () => null } },
     CNPG_GROUP: 'postgresql.cnpg.io',

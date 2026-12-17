@@ -1,5 +1,12 @@
-import { Injectable, Logger, InternalServerErrorException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  InternalServerErrorException,
+  Optional
+} from '@nestjs/common';
 import * as crypto from 'crypto';
+import { ClusterRegistryService, HOME_CLUSTER } from './cluster-registry.service';
 
 /**
  * Per-cluster fake R2 credentials. Persisted on the Database row; the proxy
@@ -13,9 +20,15 @@ export interface R2ProxyBinding {
   prefix: string;
 }
 
+export function missingProxyEndpointMessage(clusterName: string): string {
+  return `Backups on cluster ${clusterName} go through the backup proxy, and that cluster has no backupProxyEndpoint setting. Set it to an address of the backup proxy that the cluster's pods can reach, then turn backups on again.`;
+}
+
 @Injectable()
 export class R2ProxyService {
   private readonly logger = new Logger(R2ProxyService.name);
+
+  constructor(@Optional() private readonly registry?: ClusterRegistryService) {}
 
   isEnabled(): boolean {
     return process.env.BACKUP_PROXY_ENABLED === 'true';
@@ -29,6 +42,24 @@ export class R2ProxyService {
       );
     }
     return endpoint;
+  }
+
+  endpointFor(clusterId: string): string | null {
+    if (clusterId === HOME_CLUSTER) {
+      return (
+        (this.registry?.setting(HOME_CLUSTER, 'backupProxyEndpoint') ?? '').trim() ||
+        this.getEndpoint()
+      );
+    }
+    return (this.registry?.setting(clusterId, 'backupProxyEndpoint') ?? '').trim() || null;
+  }
+
+  requireEndpointFor(clusterId: string): string {
+    const endpoint = this.endpointFor(clusterId);
+    if (endpoint) return endpoint;
+    throw new BadRequestException(
+      missingProxyEndpointMessage(this.registry?.name(clusterId) ?? clusterId)
+    );
   }
 
   /**

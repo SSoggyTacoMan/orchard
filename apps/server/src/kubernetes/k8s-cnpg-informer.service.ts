@@ -7,6 +7,7 @@ import { LeaderElectionService } from '../events/leader-election.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PodLogCaptureService } from './pod-log-capture.service';
 import { computePodStatus } from '../engine/pod-status';
+import { HOME_CLUSTER } from './cluster-registry.service';
 
 const CNPG_SELECTOR = 'cnpg.io/cluster';
 const POSITIVE_TTL_MS = 10 * 60 * 1000;
@@ -461,6 +462,14 @@ export class K8sCnpgInformerService implements OnModuleInit, OnModuleDestroy {
 
     let ctx: Ctx | null = null;
     try {
+      const env = await this.prisma.environment.findUnique({
+        where: { namespace: ns },
+        select: { clusterId: true }
+      });
+      if (env && env.clusterId !== HOME_CLUSTER) {
+        this.ctxCache.set(key, { ctx: null, exp: Date.now() + POSITIVE_TTL_MS });
+        return null;
+      }
       const db = await this.prisma.database.findFirst({
         where: { namespace: ns, clusterName },
         select: {

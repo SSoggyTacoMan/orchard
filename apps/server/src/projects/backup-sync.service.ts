@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { K8sCnpgService } from '../kubernetes/k8s-cnpg.service';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
 import { LeaderElectionService } from '../events/leader-election.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { k8sErrorMessage } from '../kubernetes/k8s-error';
@@ -55,7 +56,8 @@ export class BackupSyncService {
     private readonly prisma: PrismaService,
     private readonly k8sCnpg: K8sCnpgService,
     private readonly leader: LeaderElectionService,
-    private readonly notifications: NotificationsService
+    private readonly notifications: NotificationsService,
+    private readonly registry: ClusterRegistryService
   ) {}
 
   @Interval(60_000)
@@ -132,15 +134,40 @@ export class BackupSyncService {
    * someone choosing manual backups, so it is left alone.
    */
   private async fleetPass(): Promise<void> {
-    const [clusters, backups, schedules] = await Promise.all([
-      this.k8sCnpg.listAllCnpgClusters(),
-      this.k8sCnpg.listAllCnpgBackups(),
-      this.k8sCnpg.listAllScheduledBackups()
-    ]);
-    for (const g of backupFleetGauges(clusters, backups, Date.now(), schedules)) {
+    const fleet = { clusters: [] as any[], backups: [] as any[], schedules: [] as any[] };
+    for (const clusterId of this.registry.usableIds()) {
+      let listed: [any[], any[], any[]];
+      try {
+        listed = await Promise.all([
+          this.k8sCnpg.listAllCnpgClusters(clusterId),
+          this.k8sCnpg.listAllCnpgBackups(clusterId),
+          this.k8sCnpg.listAllScheduledBackups(clusterId)
+        ]);
+      } catch (e: any) {
+        this.logger.warn(`backup fleet of cluster ${clusterId} unreadable: ${k8sErrorMessage(e)}`);
+        continue;
+      }
+      const [clusters, backups, schedules] = await Promise.all(
+        listed.map((items) => this.ownedBy(clusterId, items))
+      );
+      fleet.clusters.push(...clusters);
+      fleet.backups.push(...backups);
+      fleet.schedules.push(...schedules);
+      await this.sweepOrphans(clusters, backups, schedules);
+    }
+    for (const g of backupFleetGauges(fleet.clusters, fleet.backups, Date.now(), fleet.schedules)) {
       gauge(g.metric, g.value, g.tags);
     }
-    await this.sweepOrphans(clusters, backups, schedules);
+  }
+
+  private async ownedBy(clusterId: string, items: any[]): Promise<any[]> {
+    const owned: any[] = [];
+    for (const item of items) {
+      const namespace = item?.metadata?.namespace;
+      if (!namespace) continue;
+      if ((await this.registry.clusterOf(namespace)) === clusterId) owned.push(item);
+    }
+    return owned;
   }
 
   private async sweepOrphans(clusters: any[], backups: any[], schedules: any[]): Promise<void> {

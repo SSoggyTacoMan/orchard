@@ -87,7 +87,10 @@ function databases(audits: unknown[]) {
         })
       }
     },
-    k8sCnpg: { publicTlsHostname: () => 'main.db.example.com' },
+    k8sCnpg: {
+      publicTlsAvailable: async () => true,
+      publicTlsHostname: () => 'main.db.example.com'
+    },
     access: {
       assertDatabaseEditor: async () => ({
         user: { id: 'u1', email: 'u@x' },

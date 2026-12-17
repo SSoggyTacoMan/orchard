@@ -64,7 +64,7 @@ export class PostgresSecurityService {
     const cache = await this.load();
     if (!cache || !this.k8sCnpg) return;
     for (const g of securityGauges(
-      await this.k8sCnpg.listAllCnpgClusters(),
+      (await this.k8sCnpg.listFleet('clusters')).items,
       cache.advisories,
       cache.releases
     )) {

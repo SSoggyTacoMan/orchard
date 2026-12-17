@@ -13,6 +13,7 @@ import {
   SINGLE_INSTANCE_PRIMARY_LEASE,
   pdbPatchFor
 } from '../src/kubernetes/cnpg-defaults';
+import { fakeClusterRegistry } from './support/cnpg-cluster-registry';
 import { pemCertificates, completeChain } from '../src/kubernetes/tls-secret-sync';
 
 const intermediates = pemCertificates(
@@ -225,6 +226,7 @@ test('the reconcile only patches what is missing and never runs off a non-member
     },
     logger: { warn() {}, log() {} },
     kubernetes: { kc, ensureKubeConfig() {} },
+    registry: fakeClusterRegistry({ kc }),
     prisma: {
       database: {
         findMany: async () => [

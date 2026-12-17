@@ -204,8 +204,11 @@ function rolloutHarness(
     },
     k8sCnpg: {
       canRunClusterWide: () => true,
-      listAllCnpgClusters: async () => clusters,
-      listAllCnpgBackups: async () => [],
+      listFleet: async (kind: string) => ({
+        items: kind === 'clusters' ? clusters : [],
+        read: new Set(['home'])
+      }),
+      namespaceReadIn: async () => true,
       probeClusterCollation: async () => (opts.collation === undefined ? 'c' : opts.collation),
       annotateCnpgCluster: async () => {},
       patchClusterImage: async (_ns: string, name: string, image: string) => {

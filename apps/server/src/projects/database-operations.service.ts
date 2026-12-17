@@ -14,6 +14,7 @@ import { Prisma, type DatabaseOperation } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { K8sCnpgService } from '../kubernetes/k8s-cnpg.service';
 import { K8sNamespaceService } from '../kubernetes/k8s-namespace.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 import { LeaderElectionService } from '../events/leader-election.service';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
 import { QuotasService } from '../quotas/quotas.service';
@@ -95,6 +96,12 @@ const MAX_ATTEMPTS = 30;
 
 export const DRILL_NAMESPACE = () => process.env.DB_DRILL_NAMESPACE || 'orchard-restore-drills';
 
+export const CROSS_CLUSTER_COPY_MESSAGE =
+  "This database lives on a different cluster than the target environment. Copying a database between clusters isn't supported yet.";
+
+export const DRILL_HOME_ONLY_MESSAGE =
+  "Restore checks run on the home cluster, so databases on other clusters can't be checked yet.";
+
 export function planRejected(phase: string, e: unknown): boolean {
   if (phase !== 'queued') return false;
   if ((e as { code?: string })?.code === 'P2002') return true;
@@ -122,8 +129,17 @@ export class DatabaseOperationsService {
     @Inject(forwardRef(() => QuotasService))
     private readonly quotas: QuotasService,
     private readonly environments: EnvironmentsService,
-    private readonly moduleRef: ModuleRef
+    private readonly moduleRef: ModuleRef,
+    private readonly registry: ClusterRegistryService
   ) {}
+
+  private async sourceClusterOf(namespace: string): Promise<string | null> {
+    const env = await this.prisma.environment.findUnique({
+      where: { namespace },
+      select: { clusterId: true }
+    });
+    return env?.clusterId ?? null;
+  }
 
   private async databases(): Promise<DatabasesService> {
     const { DatabasesService: Svc } = await import('./databases.service.js');
@@ -338,6 +354,10 @@ export class DatabaseOperationsService {
     }
 
     if (op.kind === 'drill') {
+      const sourceCluster = await this.sourceClusterOf(src.namespace);
+      if (sourceCluster && sourceCluster !== HOME_CLUSTER) {
+        throw new BadRequestException(DRILL_HOME_ONLY_MESSAGE);
+      }
       await this.k8sNamespace.createNamespace(DRILL_NAMESPACE()).catch((e: any) => {
         if (!/already exists|409/i.test(String(e?.message ?? e))) throw e;
       });
@@ -388,6 +408,10 @@ export class DatabaseOperationsService {
     if (clash)
       throw new BadRequestException(`A database named ${name} already exists in that environment`);
     const namespace = env?.namespace ?? project.namespace;
+    const sourceCluster = await this.sourceClusterOf(src.namespace);
+    if (sourceCluster && sourceCluster !== (await this.registry.clusterOf(namespace))) {
+      throw new BadRequestException(CROSS_CLUSTER_COPY_MESSAGE);
+    }
     const sized = await this.quotas.resolvePodResources(
       project.id,
       { cpuRequestMilli: src.cpuRequestMilli, memoryRequestBytes: src.memoryRequestBytes },
@@ -513,6 +537,7 @@ export class DatabaseOperationsService {
 
     const target = await this.resolveTarget(op, src);
     const isDrill = op.kind === 'drill';
+    const targetCluster = await this.registry.clusterOf(ns);
     const writePrefix = isDrill ? `_drills/${op.id}/` : `${ns}/${name}/`;
 
     let accessKey = op.storageAccessKey;
@@ -520,8 +545,8 @@ export class DatabaseOperationsService {
       null;
     if (accessKey) {
       const row = await this.prisma.storageAccessKey.findUnique({ where: { accessKey } });
-      const route = dbs.describeBackupRoute(org);
-      if (row && route) {
+      const route = dbs.describeBackupRoute(org, targetCluster);
+      if (row && route && !route.unreachable) {
         r2 = {
           endpoint: route.endpoint,
           bucket: route.bucket,
@@ -537,7 +562,8 @@ export class DatabaseOperationsService {
         readPrefixes: [sourcePrefix(src)],
         purpose: `database-${op.kind}`,
         operationId: op.id,
-        ttlMs: KEY_TTL_MS
+        ttlMs: KEY_TTL_MS,
+        clusterId: targetCluster
       });
       if (!minted && target !== 'live') {
         throw new BadRequestException('No backup storage is configured for this organization');
@@ -580,7 +606,7 @@ export class DatabaseOperationsService {
       });
     }
 
-    const usePlugin = await this.k8sCnpg.usePluginForNewClusters();
+    const usePlugin = await this.k8sCnpg.usePluginForNewClusters(ns);
     const endpointURL = r2 ? normalizeBackupEndpointURL(r2.endpoint) : '';
     let bootstrap: unknown;
     let externalClusters: unknown[];
@@ -678,14 +704,15 @@ export class DatabaseOperationsService {
       }
     }
 
-    const sourceCluster = src.databaseId
-      ? await this.k8sCnpg.readCluster(src.namespace, src.clusterName).catch(() => null)
-      : null;
+    const sourceCluster =
+      src.databaseId && (await this.registry.clusterOf(src.namespace)) === targetCluster
+        ? await this.k8sCnpg.readCluster(src.namespace, src.clusterName).catch(() => null)
+        : null;
     const spec = recoveryClusterSpec({
       instances: isDrill ? 1 : src.replicas,
       imageName: dbs.postgresImageFor(src.pgMajor),
       storageSize: src.storageSize,
-      storageClass: process.env.K8S_STORAGE_CLASS || undefined,
+      storageClass: this.registry.setting(targetCluster, 'storageClass'),
       resources: resources
         ? containerResources(databaseSizing(resources, parameters.shared_buffers))
         : undefined,
@@ -808,7 +835,7 @@ export class DatabaseOperationsService {
       ? await this.prisma.storageAccessKey.findUnique({ where: { accessKey: op.storageAccessKey } })
       : null;
     const oldCluster = db.clusterName!;
-    const usesPlugin = await this.k8sCnpg.usePluginForNewClusters();
+    const usesPlugin = await this.k8sCnpg.usePluginForNewClusters(ns);
     await this.prisma.database.update({
       where: { id: db.id },
       data: {
@@ -883,7 +910,7 @@ export class DatabaseOperationsService {
       where: { id: op.targetDatabaseId! },
       data: {
         status: 'ready',
-        backupMethod: (await this.k8sCnpg.usePluginForNewClusters()) ? 'plugin' : 'barman',
+        backupMethod: (await this.k8sCnpg.usePluginForNewClusters(ns)) ? 'plugin' : 'barman',
         ...(key ? { r2ProxyAccessKey: key.accessKey, r2ProxySecret: key.secret } : {})
       }
     });
@@ -936,7 +963,8 @@ export class DatabaseOperationsService {
       imageName: sourceCluster.spec?.imageName || dbs.postgresImageFor(src.pgMajor),
       storageSize: sourceCluster.spec?.storage?.size || src.storageSize,
       storageClass:
-        sourceCluster.spec?.storage?.storageClass || process.env.K8S_STORAGE_CLASS || undefined,
+        sourceCluster.spec?.storage?.storageClass ||
+        this.registry.setting(await this.registry.clusterOf(ns), 'storageClass'),
       resources: (await this.quotas.limitsOff())
         ? { requests: sourceCluster.spec?.resources?.requests ?? {} }
         : sourceCluster.spec?.resources,

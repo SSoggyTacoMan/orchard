@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabasesService } from '../src/projects/databases.service';
+import { fakeClusterRegistry } from './support/cnpg-cluster-registry';
 
 const database = {
   id: 'db1',
@@ -23,7 +24,12 @@ const database = {
 
 function service(
   hostname: string,
-  opts: { tlsFails?: boolean; row?: Partial<typeof database> } = {}
+  opts: {
+    tlsFails?: boolean;
+    row?: Partial<typeof database>;
+    cluster?: string;
+    clusterIp?: string;
+  } = {}
 ) {
   const row = { ...database, ...opts.row };
   const svc = Object.create(DatabasesService.prototype) as any;
@@ -46,6 +52,10 @@ function service(
       }
     },
     instanceConfig: { defaultPublicIp: () => '203.0.113.7' },
+    registry: fakeClusterRegistry({
+      namespaces: opts.cluster ? { ns: opts.cluster } : {},
+      settings: opts.cluster ? { [opts.cluster]: { publicExposureIp: opts.clusterIp } } : {}
+    }),
     crypto: { open: () => 'pw' },
     k8sNetwork: {
       listInUsePortsOnIp: async () => [],
@@ -53,6 +63,7 @@ function service(
       upsertPublicDatabaseNetworkPolicy: async () => undefined
     },
     k8sCnpg: {
+      publicTlsAvailable: async () => Boolean(hostname) && !opts.cluster,
       publicTlsHostname: () => hostname,
       legacyPublicTlsHostname: () => hostname,
       syncPublicTlsSecret: async () => {
@@ -130,4 +141,17 @@ test('a database claims its number in the row first and gives it back if the Ser
   assert.equal(row.publicIp, null);
   assert.equal(row.publicPort, null);
   assert.equal(row.publicEnabled, false);
+});
+
+test('a database on a member cluster is exposed on that cluster address, never the home default', async () => {
+  const svc = service('ns-pg-a.db.example.com', { cluster: 'fra', clusterIp: '198.51.100.9' });
+  const result = await svc.enableDatabasePublic('db1', 'clerk');
+  assert.equal(result.ip, '198.51.100.9');
+  assert.equal(result.host, '198.51.100.9');
+  assert.match(result.connectionString, /@198\.51\.100\.9:\d+\/a\?sslmode=require$/);
+});
+
+test('a member cluster without a public address refuses and names the setting', async () => {
+  const svc = service('', { cluster: 'fra' });
+  await assert.rejects(svc.enableDatabasePublic('db1', 'clerk'), /cluster fra.*publicExposureIp/);
 });

@@ -58,10 +58,6 @@ import { NotificationsService } from '../notifications/notifications.service';
  * pod), container-mode Postgres with pgBackRest, and CNPG operator-managed
  * clusters with backups, scheduled backups, public TLS reflection, and
  * MetalLB exposure. Owns the postgresql.cnpg.io CRD interactions.
- *
- * Shares the kubeconfig + a couple of generic helpers (createPVC) with the
- * core KubernetesService via injection: `this.kc`, `this.ensureKubeConfig()`
- * and `this.createPVC()` are delegated below.
  */
 import { parseKubeletSummary, VolumeUsage } from './volume-stats';
 import { WRITE_GUARD_ANNOTATION } from './cnpg-status';
@@ -71,6 +67,7 @@ import {
   cnpgOperatorPolicy,
   databasePlatformPolicy
 } from './security-policies';
+import { ClusterRegistryService, HOME_CLUSTER } from './cluster-registry.service';
 import { resolvePostgresImage } from './postgres-images';
 import {
   BARMAN_GROUP,
@@ -90,6 +87,17 @@ import {
 import { assertValidPodName } from './pod-name';
 import { hostnameStyle, opaqueDatabaseLabel } from '../projects/generated-host';
 
+type DefaultsReconciled = {
+  walCapped: number;
+  archiveParallel: number;
+  retuned: number;
+  volumesResized: number;
+  tlsSynced: number;
+  caRepaired: number;
+  disruptionBudgets: number;
+  failed: number;
+};
+
 export function cnpgScheduleName(clusterName: string): string {
   return `${clusterName}-schedule`.substring(0, 63);
 }
@@ -108,7 +116,9 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   // so each one carries an explicit allow for the operator; without it the
   // operator goes blind ("Instance Status Extraction Error") and any pod
   // disturbance becomes a restart it cannot manage (2026-07-20 incident).
-  private readonly CNPG_OPERATOR_NAMESPACE = process.env.CNPG_OPERATOR_NAMESPACE || 'postgresql';
+  operatorNamespace(clusterId: string): string {
+    return this.registry.setting(clusterId, 'cnpgOperatorNamespace') || 'postgresql';
+  }
 
   private defaultsTimer?: ReturnType<typeof setInterval>;
   private replicasTimer?: ReturnType<typeof setInterval>;
@@ -116,8 +126,27 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   constructor(
     private readonly prisma: PrismaService,
     private readonly kubernetes: KubernetesService,
-    private readonly moduleRef: ModuleRef
+    private readonly moduleRef: ModuleRef,
+    private readonly registry: ClusterRegistryService
   ) {}
+
+  private async kcIn(namespace: string): Promise<k8s.KubeConfig> {
+    return this.registry.kcFor(namespace);
+  }
+
+  private async clusterRows<T extends { namespace: string | null }>(
+    rows: T[]
+  ): Promise<Map<string, T[]>> {
+    const byCluster = new Map<string, T[]>();
+    for (const row of rows) {
+      if (!row.namespace) continue;
+      const clusterId = await this.registry.clusterOf(row.namespace);
+      const list = byCluster.get(clusterId) ?? [];
+      list.push(row);
+      byCluster.set(clusterId, list);
+    }
+    return byCluster;
+  }
 
   async onApplicationBootstrap() {
     void this.backfillOperatorIngressPolicies();
@@ -138,14 +167,27 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async clearStuckReplicas(): Promise<StuckReplica[] | null> {
-    if (!this.kc || !this.canRunClusterWide()) return null;
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
-    const batchApi = this.kc.makeApiClient(k8s.BatchV1Api);
+    if (!this.canRunClusterWide()) return null;
     const rows = await this.prisma.database.findMany({
       where: { mode: 'cnpg', namespace: { not: null }, clusterName: { not: null } },
       select: { namespace: true, clusterName: true }
     });
+    const cleared: StuckReplica[] = [];
+    for (const [clusterId, clusterRows] of await this.clusterRows(rows)) {
+      const kc = this.registry.kc(clusterId);
+      if (!kc) continue;
+      cleared.push(...(await this.clearStuckReplicasIn(kc, clusterRows)));
+    }
+    return cleared;
+  }
+
+  private async clearStuckReplicasIn(
+    kc: k8s.KubeConfig,
+    rows: { namespace: string | null; clusterName: string | null }[]
+  ): Promise<StuckReplica[]> {
+    const customApi = kc.makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
+    const batchApi = kc.makeApiClient(k8s.BatchV1Api);
     const ignore404 = async (p: Promise<unknown>) => {
       try {
         await p;
@@ -226,19 +268,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     }
   }
 
-  async reconcileClusterDefaults(): Promise<{
-    walCapped: number;
-    archiveParallel: number;
-    retuned: number;
-    volumesResized: number;
-    tlsSynced: number;
-    caRepaired: number;
-    disruptionBudgets: number;
-    failed: number;
-  } | null> {
-    if (!this.kc || !this.canRunClusterWide()) return null;
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+  async reconcileClusterDefaults(): Promise<DefaultsReconciled | null> {
+    if (!this.canRunClusterWide()) return null;
     const rows = await this.prisma.database.findMany({
       where: { mode: 'cnpg', namespace: { not: null }, clusterName: { not: null } },
       select: {
@@ -249,6 +280,49 @@ export class K8sCnpgService implements OnApplicationBootstrap {
         publicEnabled: true
       }
     });
+    const total: DefaultsReconciled = {
+      walCapped: 0,
+      archiveParallel: 0,
+      retuned: 0,
+      volumesResized: 0,
+      tlsSynced: 0,
+      caRepaired: 0,
+      disruptionBudgets: 0,
+      failed: 0
+    };
+    for (const [clusterId, clusterRows] of await this.clusterRows(rows)) {
+      const kc = this.registry.kc(clusterId);
+      if (!kc) {
+        this.logger.warn(
+          `cnpg defaults skipped on cluster ${clusterId}: it is not connected (${clusterRows.length} databases)`
+        );
+        continue;
+      }
+      const counts = await this.reconcileDefaultsIn(kc, clusterRows);
+      for (const key of Object.keys(total) as (keyof DefaultsReconciled)[]) {
+        total[key] += counts[key];
+      }
+    }
+    if (Object.values(total).some((n) => n > 0)) {
+      this.logger.log(
+        `cnpg defaults reconciled: ${total.walCapped} clusters capped, ${total.archiveParallel} archives parallelised, ${total.retuned} retuned, ${total.volumesResized} volumes resized, ${total.tlsSynced} public certificates refreshed, ${total.caRepaired} ca bundles completed, ${total.disruptionBudgets} disruption budgets matched to instances, ${total.failed} failed`
+      );
+    }
+    return total;
+  }
+
+  private async reconcileDefaultsIn(
+    kc: k8s.KubeConfig,
+    rows: {
+      namespace: string | null;
+      clusterName: string | null;
+      pgParameters: unknown;
+      backupCompression: string | null;
+      publicEnabled: boolean;
+    }[]
+  ): Promise<DefaultsReconciled> {
+    const customApi = kc.makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
     let walCapped = 0;
     let archiveParallel = 0;
     let retuned = 0;
@@ -299,7 +373,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
           return [];
         });
         const oomLooping = backupOomLooping(cluster, pods);
-        const tuningPatch = tuningPatchFor(cluster, row, { backupOomLooping: oomLooping });
+        const tuningPatch = tuningPatchFor(cluster, row as any, { backupOomLooping: oomLooping });
         const stamp = sharedBuffersStamp(cluster, tuningPatch);
         const pdbPatch = pdbPatchFor(cluster);
         if (!capPatch && !archivePatch && !tuningPatch && !stamp && !pdbPatch) continue;
@@ -390,20 +464,6 @@ export class K8sCnpgService implements OnApplicationBootstrap {
         this.logger.warn(`server ca bundle in ${ns} not repaired: ${e?.message || e}`);
       }
     }
-    if (
-      walCapped ||
-      archiveParallel ||
-      retuned ||
-      volumesResized ||
-      tlsSynced ||
-      caRepaired ||
-      disruptionBudgets ||
-      failed
-    ) {
-      this.logger.log(
-        `cnpg defaults reconciled: ${walCapped} clusters capped, ${archiveParallel} archives parallelised, ${retuned} retuned, ${volumesResized} volumes resized, ${tlsSynced} public certificates refreshed, ${caRepaired} ca bundles completed, ${disruptionBudgets} disruption budgets matched to instances, ${failed} failed`
-      );
-    }
     return {
       walCapped,
       archiveParallel,
@@ -426,11 +486,10 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     clusterName: string,
     cluster?: any
   ): Promise<{ resized: string[]; failed: string[] }> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     let spec = cluster;
     if (!spec) {
-      const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+      const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
       const { body } = await customApi.getNamespacedCustomObject(
         this.CNPG_GROUP,
         this.CNPG_VERSION,
@@ -477,10 +536,11 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async ensureCnpgOperatorIngress(namespace: string): Promise<void> {
-    this.ensureKubeConfig();
-    if (!(await this.kubernetes.isCiliumAvailable())) return;
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const policy = cnpgOperatorPolicy(namespace, this.CNPG_OPERATOR_NAMESPACE);
+    const clusterId = await this.registry.clusterOf(namespace);
+    const kc = this.registry.require(clusterId);
+    if (!(await this.kubernetes.isCiliumAvailable(clusterId))) return;
+    const customApi = kc.makeApiClient(k8s.CustomObjectsApi);
+    const policy = cnpgOperatorPolicy(namespace, this.operatorNamespace(clusterId));
     try {
       await customApi.createNamespacedCustomObject(
         'cilium.io',
@@ -495,12 +555,12 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async ensureDatabasePlatformPolicy(namespace: string): Promise<void> {
-    this.ensureKubeConfig();
-    const networking = this.kc!.makeApiClient(k8s.NetworkingV1Api);
-    const withoutCilium = !(await this.kubernetes.isCiliumAvailable());
+    const clusterId = await this.registry.clusterOf(namespace);
+    const networking = this.registry.require(clusterId).makeApiClient(k8s.NetworkingV1Api);
+    const withoutCilium = !(await this.kubernetes.isCiliumAvailable(clusterId));
     const body = databasePlatformPolicy(namespace, {
-      apiserver: withoutCilium ? await this.kubernetes.apiserverEndpoints() : null,
-      operatorNamespace: withoutCilium ? this.CNPG_OPERATOR_NAMESPACE : null
+      apiserver: withoutCilium ? await this.kubernetes.apiserverEndpoints(clusterId) : null,
+      operatorNamespace: withoutCilium ? this.operatorNamespace(clusterId) : null
     });
     try {
       await networking.createNamespacedNetworkPolicy(namespace, body);
@@ -511,11 +571,6 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   private async backfillOperatorIngressPolicies(): Promise<void> {
-    try {
-      this.ensureKubeConfig();
-    } catch {
-      return;
-    }
     try {
       // Target only namespaces this server provisioned clusters into (from
       // its own database), never "any namespace with a cnpg cluster": a
@@ -535,6 +590,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
       });
       const namespaces = new Set<string>(rows.map((r) => r.namespace).filter(Boolean) as string[]);
       for (const ns of namespaces) {
+        if (!(await this.registry.kcForOrNull(ns))) continue;
         try {
           await this.ensureCnpgOperatorIngress(ns);
         } catch (e: any) {
@@ -559,12 +615,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
 
   private readonly DB_STATS_TTL_MS = 20_000;
 
-  private get kc(): k8s.KubeConfig | null {
+  private get homeKc(): k8s.KubeConfig | null {
     return this.kubernetes.kc;
-  }
-
-  private ensureKubeConfig() {
-    this.kubernetes.ensureKubeConfig();
   }
 
   private createPVC(namespace: string, name: string, storageSize = '1Gi') {
@@ -572,10 +624,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async updateCnpgClusterResources(namespace: string, clusterName: string, resources: PodSizing) {
-    this.ensureKubeConfig();
-    if (!this.kc) return;
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const sized = resources.noLimits
       ? databaseSizing(
           resources,
@@ -677,10 +727,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
    * pods underneath that would abort a join or trigger a needless failover.
    */
   async updateCnpgClusterInstances(namespace: string, clusterName: string, instances: number) {
-    this.ensureKubeConfig();
-    if (!this.kc) return;
     const desired = Math.max(1, Math.trunc(instances));
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     await customApi.patchNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -711,11 +759,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     resizedVolumes: string[];
     failedVolumes: string[];
   }> {
-    this.ensureKubeConfig();
-    if (!this.kc) {
-      throw new ServiceUnavailableException('Kubernetes API not available');
-    }
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
 
     const cluster: any = await customApi.getNamespacedCustomObject(
       'postgresql.cnpg.io',
@@ -791,12 +835,13 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   private readonly CNPG_CONTAINER = 'postgres';
 
   private async execPsql(sql: string): Promise<string> {
-    if (!this.kc) {
+    const kc = this.homeKc;
+    if (!kc) {
       throw new ServiceUnavailableException('Kubeconfig not loaded');
     }
 
-    const exec = new k8s.Exec(this.kc);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const exec = new k8s.Exec(kc);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
 
     // Find the primary pod dynamically
     let podName = this.CNPG_POD;
@@ -989,15 +1034,16 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     };
     resources?: PodSizing;
   }): Promise<{ host: string; port: number }> {
-    this.ensureKubeConfig();
-
     const ns = String(options.namespace || '').trim();
     const name = String(options.name || '').trim();
     if (!ns) throw new BadRequestException('Namespace is required');
     if (!name) throw new BadRequestException('Name is required');
+    if ((await this.registry.clusterOf(ns)) !== HOME_CLUSTER) {
+      throw new BadRequestException('Container-mode Postgres only runs on the home cluster');
+    }
 
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+    const coreApi = (await this.kcIn(ns)).makeApiClient(k8s.CoreV1Api);
+    const appsApi = (await this.kcIn(ns)).makeApiClient(k8s.AppsV1Api);
 
     const stanza = this.pgBackRestStanza(options.dbName);
     const labels = {
@@ -1265,13 +1311,12 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async deletePostgresContainer(namespace: string, name: string): Promise<void> {
-    this.ensureKubeConfig();
     const ns = String(namespace || '').trim();
     const n = String(name || '').trim();
     if (!ns || !n) return;
 
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const appsApi = (await this.kcIn(ns)).makeApiClient(k8s.AppsV1Api);
+    const coreApi = (await this.kcIn(ns)).makeApiClient(k8s.CoreV1Api);
 
     const ignore404 = async (p: Promise<any>) => {
       try {
@@ -1300,14 +1345,13 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     container?: string
   ): Promise<{ stdout: string; stderr: string; success: boolean; container: string }> {
     assertValidPodName(pod);
-    this.ensureKubeConfig();
 
     let targetContainer = container?.trim() || '';
     if (!targetContainer) {
       // Default to the first container in the pod spec; the pod terminal
       // gateway uses the same convention.
       try {
-        const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+        const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
         const podSpec = await coreApi.readNamespacedPod(pod, namespace);
         targetContainer = podSpec.body.spec?.containers?.[0]?.name || '';
       } catch (error) {
@@ -1331,8 +1375,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     container: string,
     cmd: string[]
   ): Promise<{ stdout: string; stderr: string; success: boolean }> {
-    this.ensureKubeConfig();
-    const exec = new k8s.Exec(this.kc);
+    const exec = new k8s.Exec(await this.kcIn(namespace));
     console.log(`[K8s/exec] ns=${namespace} pod=${pod} container=${container}`);
     return new Promise((resolve) => {
       const outChunks: Buffer[] = [];
@@ -1368,7 +1411,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   private async findPostgresPod(namespace: string, name: string): Promise<string> {
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const { body } = await coreApi.listNamespacedPod(
       namespace,
       undefined,
@@ -1402,7 +1445,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     const stanza = this.pgBackRestStanza(dbName);
     console.log(`[PG/backup] Starting ${type} backup stanza=${stanza} pod=${pod}`);
 
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const { body: podBody } = await coreApi.readNamespacedPod(pod, namespace);
     const containers = (podBody.spec?.containers || []).map((c) => c.name);
     console.log(`[PG/backup] pod containers: ${containers.join(', ')}`);
@@ -1455,7 +1498,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   ): Promise<{ success: boolean; output: string }> {
     await this.findPostgresPod(namespace, name);
     const stanza = this.pgBackRestStanza(dbName);
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+    const appsApi = (await this.kcIn(namespace)).makeApiClient(k8s.AppsV1Api);
 
     await appsApi.patchNamespacedDeploymentScale(
       name,
@@ -1521,9 +1564,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     restartCount?: number;
     message?: string;
   }> {
-    this.ensureKubeConfig();
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const appsApi = (await this.kcIn(namespace)).makeApiClient(k8s.AppsV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     try {
       const { body: dep } = await appsApi.readNamespacedDeployment(name, namespace);
       const replicas = dep.spec?.replicas ?? 0;
@@ -1722,7 +1764,6 @@ export class K8sCnpgService implements OnApplicationBootstrap {
       sslMode?: string;
     };
   }): Promise<{ host: string; port: number }> {
-    this.ensureKubeConfig();
     await this.ensureCnpgOperatorIngress(String(options.namespace || '').trim()).catch((e) => {
       this.logger.warn(`allow-cnpg-operator ensure failed: ${e?.message || e}`);
     });
@@ -1733,8 +1774,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     const name = options.clusterName.trim();
     if (!ns || !name) throw new BadRequestException('namespace and clusterName required');
 
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(ns)).makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(ns)).makeApiClient(k8s.CustomObjectsApi);
 
     const labels = {
       'app.kubernetes.io/name': name,
@@ -1786,7 +1827,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
       primaryUpdateStrategy: 'unsupervised',
       storage: {
         size: options.storageSize || '1Gi',
-        storageClass: process.env.K8S_STORAGE_CLASS || undefined
+        storageClass: this.registry.setting(await this.registry.clusterOf(ns), 'storageClass')
       },
       bootstrap: {
         initdb: {
@@ -1977,13 +2018,12 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async deleteCnpgCluster(namespace: string, clusterName: string): Promise<void> {
-    this.ensureKubeConfig();
     const ns = namespace.trim();
     const name = clusterName.trim();
     if (!ns || !name) return;
 
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(ns)).makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(ns)).makeApiClient(k8s.CoreV1Api);
     const ignore404 = async (p: Promise<any>) => {
       try {
         await p;
@@ -2022,9 +2062,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
         stats
       );
     }
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     try {
       const { body } = await customApi.getNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -2082,9 +2121,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     clusterName: string,
     opts?: { fetchImportLogs?: boolean }
   ): Promise<any> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
 
     let cluster: any = null;
     try {
@@ -2289,8 +2327,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async findCnpgPrimaryPod(namespace: string, clusterName: string): Promise<string> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const { body } = await coreApi.listNamespacedPod(
       namespace,
       undefined,
@@ -2323,8 +2360,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     clusterName: string,
     backupName: string
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     const method = await this.backupMethodOf(customApi, namespace, clusterName);
     const body = {
       apiVersion: `${this.CNPG_GROUP}/${this.CNPG_VERSION}`,
@@ -2357,14 +2393,15 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     return clusterArchivesWithPlugin(spec) ? 'plugin' : 'barman';
   }
 
-  private pluginProbe: { at: number; installed: boolean } | null = null;
+  private readonly pluginProbes = new Map<string, { at: number; installed: boolean }>();
 
-  async barmanPluginInstalled(): Promise<boolean> {
-    if (this.pluginProbe && Date.now() - this.pluginProbe.at < 5 * 60_000) {
-      return this.pluginProbe.installed;
+  async barmanPluginInstalled(clusterId: string = HOME_CLUSTER): Promise<boolean> {
+    const cached = this.pluginProbes.get(clusterId);
+    if (cached && Date.now() - cached.at < 5 * 60_000) {
+      return cached.installed;
     }
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = this.registry.require(clusterId).makeApiClient(k8s.CustomObjectsApi);
+    let installed: boolean;
     try {
       await customApi.listClusterCustomObject(
         BARMAN_GROUP,
@@ -2377,22 +2414,27 @@ export class K8sCnpgService implements OnApplicationBootstrap {
         undefined,
         1
       );
-      this.pluginProbe = { at: Date.now(), installed: true };
+      installed = true;
     } catch (e: any) {
       if (e?.response?.statusCode !== 404) throw e;
-      this.pluginProbe = { at: Date.now(), installed: false };
+      installed = false;
     }
-    return this.pluginProbe.installed;
+    this.pluginProbes.set(clusterId, { at: Date.now(), installed });
+    return installed;
   }
 
-  async usePluginForNewClusters(): Promise<boolean> {
+  async barmanPluginInstalledFor(namespace: string): Promise<boolean> {
+    return this.barmanPluginInstalled(await this.registry.clusterOf(namespace));
+  }
+
+  async usePluginForNewClusters(namespace?: string | null): Promise<boolean> {
     if (process.env.CNPG_BARMAN_PLUGIN !== 'on') return false;
-    return this.barmanPluginInstalled().catch(() => false);
+    const clusterId = namespace ? await this.registry.clusterOf(namespace) : HOME_CLUSTER;
+    return this.barmanPluginInstalled(clusterId).catch(() => false);
   }
 
   async recoveryJobFailure(namespace: string, clusterName: string): Promise<string | null> {
-    this.ensureKubeConfig();
-    const batchApi = this.kc.makeApiClient(k8s.BatchV1Api);
+    const batchApi = (await this.kcIn(namespace)).makeApiClient(k8s.BatchV1Api);
     const { body } = await batchApi.listNamespacedJob(
       namespace,
       undefined,
@@ -2407,7 +2449,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   private async jobLogTail(namespace: string, job: string): Promise<string> {
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const { body } = await coreApi.listNamespacedPod(
       namespace,
       undefined,
@@ -2446,8 +2488,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async primaryLogTail(namespace: string, clusterName: string, lines = 80): Promise<string> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const pod = await this.findCnpgPrimaryPod(namespace, clusterName);
     const { body } = await readPodLog(
       coreApi,
@@ -2466,8 +2507,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async namespaceMemoryHeadroom(namespace: string): Promise<number | null> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const { body } = await coreApi.listNamespacedResourceQuota(namespace);
     let headroom: number | null = null;
     for (const q of body.items ?? []) {
@@ -2545,8 +2585,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async getPooler(namespace: string, name: string): Promise<any | null> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       const { body } = await customApi.getNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -2568,14 +2607,13 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     spec: any,
     labels: Record<string, string>
   ): Promise<void> {
-    this.ensureKubeConfig();
     await this.ensureCnpgOperatorIngress(namespace).catch((e) => {
       this.logger.warn(`allow-cnpg-operator ensure failed: ${e?.message || e}`);
     });
     await this.ensureDatabasePlatformPolicy(namespace).catch((e) => {
       this.logger.warn(`${DATABASE_PLATFORM_POLICY} ensure failed: ${e?.message || e}`);
     });
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     await customApi.createNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -2596,8 +2634,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async readCluster(namespace: string, name: string): Promise<any | null> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       const { body } = await customApi.getNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -2614,8 +2651,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async patchCluster(namespace: string, name: string, patch: any): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     await customApi.patchNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -2636,8 +2672,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     data: Record<string, string>,
     type = 'Opaque'
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const encoded = Object.fromEntries(
       Object.entries(data).map(([k, v]) => [k, Buffer.from(v).toString('base64')])
     );
@@ -2652,8 +2687,11 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     toNamespace: string,
     toName: string
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const clusterId = await this.registry.clusterOf(fromNamespace);
+    if ((await this.registry.clusterOf(toNamespace)) !== clusterId) {
+      throw new BadRequestException("Secrets can't be copied between clusters");
+    }
+    const coreApi = this.registry.require(clusterId).makeApiClient(k8s.CoreV1Api);
     const { body } = await coreApi.readNamespacedSecret(name, fromNamespace);
     await this.upsertSecret(
       coreApi,
@@ -2666,8 +2704,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async deleteSecret(namespace: string, name: string): Promise<void> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     try {
       await coreApi.deleteNamespacedSecret(name, namespace);
     } catch (e: any) {
@@ -2682,8 +2719,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     namespace: string,
     body: any
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     const name = body.metadata.name;
     try {
       const { body: existing } = await customApi.getNamespacedCustomObject(
@@ -2710,8 +2746,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     namespace: string,
     name: string
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       await customApi.deleteNamespacedCustomObject(group, version, namespace, plural, name);
     } catch (e: any) {
@@ -2729,8 +2764,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async getCnpgBackup(namespace: string, backupName: string): Promise<any> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       const { body } = await customApi.getNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -2747,8 +2781,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async listCnpgBackups(namespace: string, clusterName: string): Promise<any[]> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     const { body } = await customApi.listNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -2759,9 +2792,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     return items.filter((b) => b.spec?.cluster?.name === clusterName);
   }
 
-  async listAllCnpgBackups(): Promise<any[]> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+  async listAllCnpgBackups(clusterId: string = HOME_CLUSTER): Promise<any[]> {
+    const customApi = this.registry.require(clusterId).makeApiClient(k8s.CustomObjectsApi);
     const { body } = await customApi.listClusterCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -2770,9 +2802,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     return (body as any).items || [];
   }
 
-  async listAllCnpgClusters(): Promise<any[]> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+  async listAllCnpgClusters(clusterId: string = HOME_CLUSTER): Promise<any[]> {
+    const customApi = this.registry.require(clusterId).makeApiClient(k8s.CustomObjectsApi);
     const { body } = await customApi.listClusterCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -2781,9 +2812,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     return (body as any).items || [];
   }
 
-  async listAllScheduledBackups(): Promise<any[]> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+  async listAllScheduledBackups(clusterId: string = HOME_CLUSTER): Promise<any[]> {
+    const customApi = this.registry.require(clusterId).makeApiClient(k8s.CustomObjectsApi);
     const { body } = await customApi.listClusterCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -2792,15 +2822,46 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     return (body as any).items || [];
   }
 
+  async listFleet(
+    kind: 'clusters' | 'backups' | 'scheduledbackups'
+  ): Promise<{ items: any[]; read: Set<string> }> {
+    const items: any[] = [];
+    const read = new Set<string>();
+    for (const clusterId of this.registry.usableIds()) {
+      let listed: any[];
+      try {
+        listed =
+          kind === 'clusters'
+            ? await this.listAllCnpgClusters(clusterId)
+            : kind === 'backups'
+              ? await this.listAllCnpgBackups(clusterId)
+              : await this.listAllScheduledBackups(clusterId);
+      } catch (e: any) {
+        this.logger.warn(`cnpg ${kind} on cluster ${clusterId} unreadable: ${e?.message || e}`);
+        continue;
+      }
+      read.add(clusterId);
+      for (const item of listed) {
+        const namespace = item?.metadata?.namespace;
+        if (namespace && (await this.registry.clusterOf(namespace)) === clusterId) {
+          items.push(item);
+        }
+      }
+    }
+    return { items, read };
+  }
+
+  async namespaceReadIn(namespace: string, read: Set<string>): Promise<boolean> {
+    return read.has(await this.registry.clusterOf(namespace));
+  }
+
   async cnpgClusterExists(namespace: string, clusterName: string): Promise<boolean> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     return (await this.readClusterSpec(customApi, namespace, clusterName)) !== null;
   }
 
   async deleteCnpgBackup(namespace: string, backupName: string): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       await customApi.deleteNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -2820,8 +2881,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     parameters: Record<string, string | null>,
     sharedPreloadLibraries?: string[]
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     const patch: any = {
       metadata: { annotations: appliedSharedBuffers(parameters.shared_buffers) },
       spec: {
@@ -2861,8 +2921,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     clusterName: string,
     tuning: { sharedBuffers: string; dataCompression: 'gzip' | null }
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
 
     const patch: any = {
       metadata: { annotations: appliedSharedBuffers(tuning.sharedBuffers) },
@@ -2912,7 +2971,6 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     dbUser: string,
     password: string
   ): Promise<void> {
-    this.ensureKubeConfig();
     const ns = namespace.trim();
     const name = clusterName.trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(dbUser)) {
@@ -2928,7 +2986,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     if (!result.success) {
       throw new Error(`ALTER ROLE failed: ${result.stderr || result.stdout}`);
     }
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(ns)).makeApiClient(k8s.CoreV1Api);
     await this.upsertSecret(
       coreApi,
       ns,
@@ -3107,8 +3165,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     clusterName: string,
     annotations: Record<string, string>
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     await customApi.patchNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -3124,8 +3181,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async setCnpgWriteGuard(namespace: string, clusterName: string, on: boolean): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     await customApi.patchNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -3168,7 +3224,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   ): Promise<void> {
     const cluster = await this.readCluster(namespace, clusterName);
     if (!cluster) throw new NotFoundException(`Database cluster ${clusterName} not found`);
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     await customApi.patchNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -3229,8 +3285,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   // Backup against such a cluster, so every backup entry point turns this on
   // first rather than handing the user a validation error.
   async isCnpgBackupConfigured(namespace: string, clusterName: string): Promise<boolean> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     const cluster: any = await customApi.getNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -3268,9 +3323,10 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     }
   }
 
-  async listVolumeUsage(): Promise<{ usage: Map<string, VolumeUsage>; nodesFailed: number }> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+  async listVolumeUsage(
+    clusterId: string = HOME_CLUSTER
+  ): Promise<{ usage: Map<string, VolumeUsage>; nodesFailed: number }> {
+    const coreApi = this.registry.require(clusterId).makeApiClient(k8s.CoreV1Api);
     const { body } = await coreApi.listNode();
     const usage = new Map<string, VolumeUsage>();
     let nodesFailed = 0;
@@ -3299,9 +3355,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     destinationPath: string | null;
     secretAccessKeyId: string | null;
   }> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const cluster: any = await customApi.getNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -3342,9 +3397,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     clusterName: string,
     r2: { endpoint: string; bucket: string; accessKey: string; secretKey: string }
   ): Promise<BackupMethod> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const secretName = this.r2SecretName(clusterName);
     await this.upsertSecret(
       coreApi,
@@ -3364,7 +3418,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     const archivesWithPlugin = clusterArchivesWithPlugin(clusterSpec);
     if (
       archivesWithPlugin ||
-      (!clusterSpec?.backup?.barmanObjectStore && (await this.usePluginForNewClusters()))
+      (!clusterSpec?.backup?.barmanObjectStore && (await this.usePluginForNewClusters(namespace)))
     ) {
       const archiver = archivesWithPlugin
         ? clusterSpec.plugins.find((p: any) => p?.isWALArchiver)
@@ -3418,7 +3472,9 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     namespace: string,
     clusterName: string
   ): Promise<'gzip' | null> {
-    const { body } = await this.kc
+    const { body } = await (
+      await this.kcIn(namespace)
+    )
       .makeApiClient(k8s.CustomObjectsApi)
       .getNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -3441,8 +3497,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async disableCnpgBackup(namespace: string, clusterName: string): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     const clusterSpec = await this.readClusterSpec(customApi, namespace, clusterName);
     await customApi.patchNamespacedCustomObject(
       this.CNPG_GROUP,
@@ -3459,8 +3514,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async hasCnpgCluster(namespace: string, clusterName: string): Promise<boolean> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       await customApi.getNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -3482,8 +3536,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     imageName: string,
     annotations: Record<string, string> = {}
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     await customApi.patchNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -3518,8 +3571,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async getScheduledBackupSchedule(namespace: string, clusterName: string): Promise<string | null> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       const res: any = await customApi.getNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -3537,8 +3589,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async hasScheduledBackup(namespace: string, clusterName: string): Promise<boolean> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       await customApi.getNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -3564,8 +3615,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     cronSchedule: string,
     opts: { immediate?: boolean } = {}
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     const name = this.scheduledBackupName(clusterName);
     const body = {
       apiVersion: `${this.CNPG_GROUP}/${this.CNPG_VERSION}`,
@@ -3625,8 +3675,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     clusterName: string,
     suspended: boolean
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       await customApi.patchNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -3658,8 +3707,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     name: string,
     opts: { keepBackups?: boolean } = {}
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     try {
       await customApi.deleteNamespacedCustomObject(
         this.CNPG_GROUP,
@@ -3738,15 +3786,21 @@ export class K8sCnpgService implements OnApplicationBootstrap {
    * secret was updated (or created).
    */
   async syncPublicTlsSecret(targetNamespace: string): Promise<boolean> {
-    this.ensureKubeConfig();
+    if ((await this.registry.clusterOf(targetNamespace)) !== HOME_CLUSTER) return false;
     if (this.publicTlsPerDatabase() && !(await this.namespaceHasWildcardCluster(targetNamespace))) {
       return false;
     }
     return syncTlsSecret(
-      this.kc.makeApiClient(k8s.CoreV1Api),
+      (await this.kcIn(targetNamespace)).makeApiClient(k8s.CoreV1Api),
       { namespace: this.PUBLIC_TLS_SOURCE_NAMESPACE, name: this.PUBLIC_TLS_SOURCE_SECRET },
       { namespace: targetNamespace, name: this.PUBLIC_TLS_LOCAL_SECRET }
     );
+  }
+
+  async publicTlsAvailable(namespace: string): Promise<boolean> {
+    if (!this.PUBLIC_TLS_BASE_DOMAIN) return false;
+    if (this.publicTlsPerDatabase()) return true;
+    return (await this.registry.clusterOf(namespace)) === HOME_CLUSTER;
   }
 
   publicTlsPerDatabase(): boolean {
@@ -3754,7 +3808,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   private async namespaceHasWildcardCluster(namespace: string): Promise<boolean> {
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     const { body } = await customApi.listNamespacedCustomObject(
       this.CNPG_GROUP,
       this.CNPG_VERSION,
@@ -3768,7 +3822,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   private async removeWildcardCopy(namespace: string): Promise<void> {
-    const coreApi = this.kc!.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     try {
       const { body } = await coreApi.readNamespacedSecret(this.PUBLIC_TLS_LOCAL_SECRET, namespace);
       if (!body.metadata?.labels?.[TLS_SOURCE_RV_LABEL]) return;
@@ -3779,15 +3833,14 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async ensureDatabaseTls(namespace: string, clusterName: string, cluster?: any): Promise<boolean> {
-    this.ensureKubeConfig();
     const hostname = this.publicTlsHostname(namespace, clusterName);
     if (!hostname) return false;
     const hostnames = [hostname];
     const legacy = this.legacyPublicTlsHostname(clusterName);
     if (this.PUBLIC_TLS_LEGACY_HOSTNAMES && legacy) hostnames.push(legacy);
 
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const names = publicDbTlsNames(clusterName);
     const previous = this.readablePublicTlsHostname(namespace, clusterName);
     if (previous && previous !== hostname) {
@@ -3896,8 +3949,8 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   private async removeDatabaseTls(namespace: string, clusterName: string): Promise<void> {
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
+    const coreApi = (await this.kcIn(namespace)).makeApiClient(k8s.CoreV1Api);
     const names = publicDbTlsNames(clusterName);
     await customApi
       .deleteNamespacedCustomObject(
@@ -3917,12 +3970,16 @@ export class K8sCnpgService implements OnApplicationBootstrap {
     clusterName: string,
     _altDnsNames: string[] = []
   ): Promise<void> {
-    this.ensureKubeConfig();
     if (this.publicTlsPerDatabase()) {
       await this.ensureDatabaseTls(namespace, clusterName);
       return;
     }
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    if ((await this.registry.clusterOf(namespace)) !== HOME_CLUSTER) {
+      throw new BadRequestException(
+        'The shared database certificate stays on the home cluster; use per-database certificates for databases on other clusters'
+      );
+    }
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     // serverTLSSecret must be signed by serverCASecret. Our sync populates ca.crt with the
     // issuing intermediate (extracted from tls.crt), which satisfies CNPG's verification.
     // Clients still verify using their OS root store since the intermediate chains to ISRG.
@@ -3950,8 +4007,7 @@ export class K8sCnpgService implements OnApplicationBootstrap {
   }
 
   async clearCnpgClusterTls(namespace: string, clusterName: string): Promise<void> {
-    this.ensureKubeConfig();
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = (await this.kcIn(namespace)).makeApiClient(k8s.CustomObjectsApi);
     // Merge-patch with null removes the keys, causing CNPG to regenerate its self-signed certs.
     const patch = {
       spec: {

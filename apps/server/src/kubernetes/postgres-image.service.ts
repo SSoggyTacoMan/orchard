@@ -202,7 +202,7 @@ export class PostgresImageService implements OnApplicationBootstrap, OnModuleDes
     const result: ImageRolloutResult = { outdated: 0, patched: [], held: [], halted };
     if (halted) return result;
 
-    const [rows, clusters, backups] = await Promise.all([
+    const [rows, clusterFleet, backupFleet] = await Promise.all([
       this.prisma.database.findMany({
         where: {
           mode: 'cnpg',
@@ -213,9 +213,11 @@ export class PostgresImageService implements OnApplicationBootstrap, OnModuleDes
         },
         select: { namespace: true, clusterName: true, pgMajor: true }
       }),
-      this.k8sCnpg.listAllCnpgClusters(),
-      this.k8sCnpg.listAllCnpgBackups()
+      this.k8sCnpg.listFleet('clusters'),
+      this.k8sCnpg.listFleet('backups')
     ]);
+    const clusters = clusterFleet.items;
+    const backups = backupFleet.items;
     const byName = new Map<string, any>();
     for (const c of clusters) byName.set(`${c.metadata?.namespace}/${c.metadata?.name}`, c);
 
@@ -223,6 +225,10 @@ export class PostgresImageService implements OnApplicationBootstrap, OnModuleDes
       const pending: PatchedCluster[] = [];
       for (const p of this.lastBatch) {
         const cluster = byName.get(`${p.namespace}/${p.clusterName}`);
+        if (!cluster && !(await this.k8sCnpg.namespaceReadIn(p.namespace, clusterFleet.read))) {
+          pending.push(p);
+          continue;
+        }
         if (!cluster || clusterSettled(cluster, p.target)) continue;
         if (now.getTime() - p.at < SETTLE_WITHIN_MS) {
           pending.push(p);

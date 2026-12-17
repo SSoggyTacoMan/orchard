@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -6,7 +6,8 @@ import { LeaderElectionService } from '../events/leader-election.service';
 import { InstanceSettingsService } from '../instance-settings/instance-settings.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { gauge } from '../analytics/datadog';
-import { DatabaseOperationsService } from './database-operations.service';
+import { DatabaseOperationsService, DRILL_HOME_ONLY_MESSAGE } from './database-operations.service';
+import { HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 
 export const DRILL_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 const DRILL_CONCURRENCY = 2;
@@ -36,6 +37,8 @@ export class DatabaseDrillsService {
     });
     if (running) return this.operations.get(running.id);
     const source = await this.operations.sourceFromDatabase(databaseId);
+    if (!(await this.onHome(source.namespace)))
+      throw new BadRequestException(DRILL_HOME_ONLY_MESSAGE);
     return this.operations.enqueue({
       kind: 'drill',
       databaseId,
@@ -74,10 +77,12 @@ export class DatabaseDrillsService {
           clusterName: { not: null },
           backups: { some: { status: 'completed' } }
         },
-        select: { id: true }
+        select: { id: true, namespace: true }
       });
-      const last = await this.lastDrills(candidates.map((c) => c.id));
-      const due = candidates
+      const home: { id: string }[] = [];
+      for (const c of candidates) if (await this.onHome(c.namespace)) home.push(c);
+      const last = await this.lastDrills(home.map((c) => c.id));
+      const due = home
         .filter((c) => drillDue(last.get(c.id) ?? null))
         .sort((a, b) => (last.get(a.id)?.getTime() ?? 0) - (last.get(b.id)?.getTime() ?? 0));
       for (const c of due.slice(0, DRILL_CONCURRENCY - running)) {
@@ -90,6 +95,15 @@ export class DatabaseDrillsService {
     } finally {
       this.ticking = false;
     }
+  }
+
+  private async onHome(namespace: string | null): Promise<boolean> {
+    if (!namespace) return true;
+    const env = await this.prisma.environment.findUnique({
+      where: { namespace },
+      select: { clusterId: true }
+    });
+    return !env || env.clusterId === HOME_CLUSTER;
   }
 
   private async lastDrills(ids: string[]): Promise<Map<string, Date>> {

@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabasesService } from '../src/projects/databases.service';
 import { defaultBackupCronFor, toQuartzCron } from '../src/projects/projects.utils';
+import { R2ProxyService } from '../src/kubernetes/r2-proxy.service';
+import { fakeClusterRegistry } from './support/cnpg-cluster-registry';
 
 function withPlatformBucket<T>(fn: () => Promise<T>): Promise<T> {
   const prev = { ...process.env };
@@ -27,6 +29,7 @@ function svc(extra: Record<string, unknown> = {}) {
   Object.assign(s, {
     logger: { warn() {}, log() {} },
     crypto: { open: (v: string) => v },
+    registry: fakeClusterRegistry(),
     r2Proxy: {
       isEnabled: () => false,
       mintCredentials: () => ({ accessKey: 'a', secret: 'b' }),
@@ -145,6 +148,7 @@ test('an organization pointing at the instance bucket still goes through the pro
       r2Proxy: {
         isEnabled: () => true,
         getEndpoint: () => 'http://r2-proxy:9000',
+        endpointFor: () => 'http://r2-proxy:9000',
         mintCredentials: () => ({ accessKey: 'orch-a', secret: 'b' }),
         addBinding: async (b: any) => {
           bindings.push(`${b.bucket}:${b.prefix}`);
@@ -384,4 +388,59 @@ test('turning the schedule off and back on flips the opt-out with the cron', asy
     { backupScheduleCron: null, backupScheduleDisabled: true },
     { backupScheduleCron: '0 5 * * *', backupScheduleDisabled: false }
   ]);
+});
+
+test('a database on a member cluster archives through that cluster proxy address, and refuses without one', async () => {
+  const prev = {
+    enabled: process.env.BACKUP_PROXY_ENABLED,
+    endpoint: process.env.BACKUP_PROXY_ENDPOINT
+  };
+  process.env.BACKUP_PROXY_ENABLED = 'true';
+  process.env.BACKUP_PROXY_ENDPOINT = 'http://r2-proxy.r2-proxy.svc.cluster.local:9000';
+  try {
+    await withPlatformBucket(async () => {
+      const registry = fakeClusterRegistry({
+        namespaces: { 'ns-fra': 'fra', 'ns-ams': 'ams' },
+        settings: { fra: { backupProxyEndpoint: 'https://backups.fra.example.com' } }
+      });
+      const proxy = new R2ProxyService(registry as any);
+      proxy.mintCredentials = () => ({ accessKey: 'orch-a', secret: 'b' });
+      const s = svc({ registry, r2Proxy: proxy });
+
+      const home = await s.buildBackupR2Config({}, 'ns', 'pg-x');
+      assert.equal(home.r2.endpoint, 'http://r2-proxy.r2-proxy.svc.cluster.local:9000');
+
+      const fra = await s.buildBackupR2Config({}, 'ns-fra', 'pg-x');
+      assert.equal(fra.r2.endpoint, 'https://backups.fra.example.com');
+      assert.equal(fra.r2.accessKey, 'orch-a');
+
+      await assert.rejects(
+        s.buildBackupR2Config({}, 'ns-ams', 'pg-x'),
+        /cluster ams .*backupProxyEndpoint/
+      );
+      assert.equal(s.describeBackupRoute({}, 'ams').unreachable, true);
+      await assert.rejects(
+        s.mintScopedR2(
+          {},
+          {
+            organizationId: 'o1',
+            writePrefix: 'ns-ams/pg-y/',
+            readPrefixes: [],
+            purpose: 'database-fork',
+            ttlMs: 1000,
+            clusterId: 'ams'
+          }
+        ),
+        /backupProxyEndpoint/
+      );
+    });
+  } finally {
+    for (const [k, v] of [
+      ['BACKUP_PROXY_ENABLED', prev.enabled],
+      ['BACKUP_PROXY_ENDPOINT', prev.endpoint]
+    ] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

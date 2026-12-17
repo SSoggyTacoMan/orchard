@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type * as k8s from '@kubernetes/client-node';
 import { portsHeldOnIp, publicTrafficPolicy } from '../src/kubernetes/held-ports';
+import { fakeClusterRegistry } from './support/cnpg-cluster-registry';
 import { K8sNetworkService } from '../src/kubernetes/k8s-network.service';
+import { fakeClusterRegistryFor } from './support/cluster-registry-fake';
 import { DatabasesService } from '../src/projects/databases.service';
 import { PrismaEventsBridge } from '../src/events/prisma-events.bridge';
 
@@ -105,6 +107,7 @@ function networkWith(existing: boolean) {
     }
   };
   const net = Object.create(K8sNetworkService.prototype) as any;
+  net.registry = fakeClusterRegistryFor(net);
   net.kubernetes = { ensureKubeConfig: () => undefined, kc: { makeApiClient: () => api } };
   net.shareWith = async () => '*';
   net.alignSharedIp = async () => undefined;
@@ -183,6 +186,7 @@ test('a database refuses to pick a number while the cluster cannot be read', asy
       database: { update: async (args: unknown) => writes.push(args) }
     },
     instanceConfig: { defaultPublicIp: () => IP },
+    registry: fakeClusterRegistry(),
     k8sNetwork: {
       listInUsePortsOnIp: async () => {
         throw new Error('apiserver unreachable');

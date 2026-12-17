@@ -94,6 +94,9 @@ export class DatabasePluginMigrationService {
       let done = 0;
       for (const db of rows) {
         if (done >= batchSize()) break;
+        if (!(await this.k8sCnpg.barmanPluginInstalledFor(db.namespace!).catch(() => false))) {
+          continue;
+        }
         const cluster = await this.k8sCnpg.readCluster(db.namespace!, db.clusterName!);
         if (!cluster) continue;
         if (cluster.metadata?.annotations?.['cnpg.io/hibernation'] === 'on') continue;
@@ -154,7 +157,7 @@ export class DatabasePluginMigrationService {
   }
 
   private async recentFailure(): Promise<boolean> {
-    const clusters = await this.k8sCnpg.listAllCnpgClusters();
+    const clusters = (await this.k8sCnpg.listFleet('clusters')).items;
     const reason = migrationRegression(clusters);
     if (!reason) return false;
     await this.settings.set(PLUGIN_MIGRATION_HALT_KEY, reason);
