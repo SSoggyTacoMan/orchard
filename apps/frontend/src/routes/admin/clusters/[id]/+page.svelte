@@ -327,7 +327,7 @@
 				label={field.label}
 				{placeholder}
 				validate={field.key === 'extraDenyCidrs' ? cidrError : () => null}
-				bind:error={listErrors[field.key]}
+				bind:error={() => listErrors[field.key] ?? null, (v) => (listErrors[field.key] = v)}
 				bind:values={
 					() => splitList(draft[field.key] ?? ''), (v) => (draft[field.key] = joinList(v))
 				}
