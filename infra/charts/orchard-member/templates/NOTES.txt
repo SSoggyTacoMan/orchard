@@ -46,7 +46,8 @@ seconds and run all the commands again.
 
 Then, in Orchard, go to Instance admin > Clusters, connect a cluster with the id
 "{{ $id }}", paste the contents of orchard-{{ $id }}.kubeconfig, and set the
-cluster settings (ingress class, storage class, certificate issuer, domains).
+cluster settings (ingress class, storage class, certificate issuer, domains,
+and the registry project this cluster's nodes pull from).
 Delete the local file afterwards: it is a credential for this cluster.
 {{- if or .Values.metrics.enabled .Values.logs.enabled }}
 
