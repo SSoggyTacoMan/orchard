@@ -340,7 +340,7 @@
 				id={inputId}
 				size="sm"
 				mono={field.mono}
-				width={field.kind === 'port' ? 'short' : 'full'}
+				width="full"
 				inputmode={field.kind === 'port' ? 'numeric' : undefined}
 				error={!!error}
 				{placeholder}
