@@ -21,7 +21,7 @@ function namespaceService(policy: () => Promise<void>) {
     kc: { makeApiClient: () => core },
     ensureKubeConfig: () => {},
     isCiliumAvailable: async () => false,
-    clusterExceptCidrs: async () => []
+    tenantExceptCidrs: async () => []
   };
   const prisma: any = { environment: { findUnique: async () => null } };
   const service: any = new K8sNamespaceService(
@@ -95,7 +95,9 @@ function existingNamespaceService(opts: {
       throw Object.assign(new Error('exists'), { response: { statusCode: 409 } });
     },
     readNamespace: async (name: string) => ({
-      body: { metadata: { name, labels: opts.existing.labels, annotations: opts.existing.annotations } }
+      body: {
+        metadata: { name, labels: opts.existing.labels, annotations: opts.existing.annotations }
+      }
     }),
     patchNamespace: async (_name: string, patch: any) => {
       calls.push(`patch:${JSON.stringify(patch.metadata.annotations)}`);
@@ -109,9 +111,7 @@ function existingNamespaceService(opts: {
   const prisma: any = {
     environment: { findUnique: async ({ where }: any) => envs[where.namespace] ?? null }
   };
-  const members = Object.fromEntries(
-    Object.keys(opts.members ?? {}).map((id) => [id, { kc }])
-  );
+  const members = Object.fromEntries(Object.keys(opts.members ?? {}).map((id) => [id, { kc }]));
   const service: any = new K8sNamespaceService(
     prisma,
     { kc, ensureKubeConfig: () => {} } as any,
@@ -171,7 +171,12 @@ test('our own stamped namespace is accepted', async () => {
     envs: { 'acme-web': { id: 'env-1', clusterId: 'fra' } },
     members: { fra: true }
   });
-  const result = await service.createNamespace('acme-web', undefined, {}, { environmentId: 'env-1' });
+  const result = await service.createNamespace(
+    'acme-web',
+    undefined,
+    {},
+    { environmentId: 'env-1' }
+  );
   assert.equal(result.created, false);
   assert.equal(result.clusterId, 'fra');
   assert.deepEqual(calls, ['create', 'rbac']);
@@ -184,7 +189,11 @@ test('a legacy home namespace recorded for this environment is accepted and stam
   });
   const result = await service.createNamespace('acme-web');
   assert.equal(result.created, false);
-  assert.deepEqual(calls, ['create', `patch:${JSON.stringify({ [NAMESPACE_ENVIRONMENT_ANNOTATION]: 'env-1' })}`, 'rbac']);
+  assert.deepEqual(calls, [
+    'create',
+    `patch:${JSON.stringify({ [NAMESPACE_ENVIRONMENT_ANNOTATION]: 'env-1' })}`,
+    'rbac'
+  ]);
 });
 
 test('a new namespace is created on the environment cluster and stamped', async () => {
@@ -203,10 +212,13 @@ test('a new namespace is created on the environment cluster and stamped', async 
     { environment: { findUnique: async () => null } } as any,
     { kc: { makeApiClient: () => homeCore } } as any,
     { canCoordinate: false } as any,
-    fakeClusterRegistry({ makeApiClient: () => homeCore }, {
-      members: { fra: { kc: { makeApiClient: () => memberCore } } },
-      orgs: { 'org-1': 'fra' }
-    })
+    fakeClusterRegistry(
+      { makeApiClient: () => homeCore },
+      {
+        members: { fra: { kc: { makeApiClient: () => memberCore } } },
+        orgs: { 'org-1': 'fra' }
+      }
+    )
   );
   const policies: string[] = [];
   service.createNetworkPolicy = async (ns: string, clusterId: string) => {
@@ -214,10 +226,15 @@ test('a new namespace is created on the environment cluster and stamped', async 
   };
   service.applyAbuseGuards = async () => {};
   service.bootstrapTenantSecretsRbac = async () => {};
-  const result = await service.createNamespace('acme-web', undefined, {}, {
-    organizationId: 'org-1',
-    environmentId: 'env-9'
-  });
+  const result = await service.createNamespace(
+    'acme-web',
+    undefined,
+    {},
+    {
+      organizationId: 'org-1',
+      environmentId: 'env-9'
+    }
+  );
   assert.equal(result.clusterId, 'fra');
   assert.deepEqual(policies, ['acme-web@fra']);
   assert.equal(bodies[0].metadata.annotations[NAMESPACE_ENVIRONMENT_ANNOTATION], 'env-9');

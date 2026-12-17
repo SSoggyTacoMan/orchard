@@ -460,7 +460,9 @@ export class KubernetesService {
 
   private static readonly CLUSTER_EXCEPT_FAILURE_TTL_MS = 30 * 1000;
 
-  async clusterExceptCidrs(opts: { refresh?: boolean; clusterId?: string } = {}): Promise<string[]> {
+  async clusterExceptCidrs(
+    opts: { refresh?: boolean; clusterId?: string } = {}
+  ): Promise<string[]> {
     const clusterId = opts.clusterId ?? HOME;
     const cached = this.clusterExceptProbe.get(clusterId);
     if (!opts.refresh && cached && Date.now() < cached.at) return cached.result;
@@ -507,6 +509,86 @@ export class KubernetesService {
 
   async clusterExceptCidrsFor(namespace: string | null | undefined): Promise<string[]> {
     return this.clusterExceptCidrs({ clusterId: await this.clusterOf(namespace) });
+  }
+
+  private apiserverAddressProbe = new Map<string, { at: number; result: string[] }>();
+
+  private static readonly FOREIGN_PROBE_TIMEOUT_MS = 5 * 1000;
+
+  private async clusterUsable(clusterId: string): Promise<boolean> {
+    if (!(await this.kcOf(clusterId))) return false;
+    if (clusterId === HOME) return true;
+    return (await this.clusters())?.status(clusterId) === 'ready';
+  }
+
+  private knownApiserverAddresses(clusterId: string): string[] {
+    const known = this.apiserverAddressProbe.get(clusterId);
+    if (known) return known.result;
+    return ipv4Excepts(this.apiserverProbe.get(clusterId)?.result.ips ?? []);
+  }
+
+  private async liveApiserverAddresses(clusterId: string): Promise<string[]> {
+    const cached = this.apiserverAddressProbe.get(clusterId);
+    if (cached && Date.now() < cached.at) return cached.result;
+    const kc = await this.kcOf(clusterId);
+    if (!kc) return this.knownApiserverAddresses(clusterId);
+    const found: string[] = [];
+    let complete = true;
+    try {
+      found.push(...((await this.apiserverEndpoints(clusterId))?.ips ?? []));
+    } catch (err) {
+      complete = false;
+      console.warn(
+        `[K8s] could not read the API server endpoints on ${clusterId}: ${(err as Error).message}`
+      );
+    }
+    found.push(...(await serverHostAddresses(kc.getCurrentCluster()?.server)));
+    const known = this.knownApiserverAddresses(clusterId);
+    const result = ipv4Excepts(complete ? found : [...known, ...found]);
+    this.apiserverAddressProbe.set(clusterId, {
+      at:
+        Date.now() +
+        (complete
+          ? KubernetesService.CILIUM_PROBE_TTL_MS
+          : KubernetesService.CLUSTER_EXCEPT_FAILURE_TTL_MS),
+      result
+    });
+    return result;
+  }
+
+  private async foreignExceptCidrs(clusterId: string): Promise<string[]> {
+    const extra = extraDenyCidrs({
+      PLATFORM_EXTRA_DENY_CIDRS: await this.settingOf(clusterId, 'extraDenyCidrs')
+    });
+    if (!(await this.clusterUsable(clusterId))) {
+      return [...extra, ...this.knownApiserverAddresses(clusterId)];
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), KubernetesService.FOREIGN_PROBE_TIMEOUT_MS);
+    });
+    try {
+      const live = await Promise.race([
+        this.liveApiserverAddresses(clusterId).catch(() => null),
+        timeout
+      ]);
+      return [...extra, ...(live ?? this.knownApiserverAddresses(clusterId))];
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async tenantExceptCidrs(opts: { refresh?: boolean; clusterId?: string } = {}): Promise<string[]> {
+    const clusterId = opts.clusterId ?? HOME;
+    const own = await this.clusterExceptCidrs({ refresh: opts.refresh, clusterId });
+    const registry = await this.clusters();
+    const others = [...new Set([HOME, ...(registry?.ids() ?? [])])].filter(
+      (id) => id !== clusterId
+    );
+    const foreign = await Promise.all(
+      others.map((id) => this.foreignExceptCidrs(id).catch(() => this.knownApiserverAddresses(id)))
+    );
+    return ipv4Excepts([...own, ...foreign.flat()]);
   }
 
   async allClusterExceptCidrs(): Promise<string[]> {

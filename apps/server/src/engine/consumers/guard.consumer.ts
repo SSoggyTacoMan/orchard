@@ -98,13 +98,13 @@ export class GuardConsumer implements OnModuleDestroy {
       kubernetes.ensureKubeConfig();
       return kubernetes.kc!;
     });
-    this.clusterAddresses = () => kubernetes.clusterExceptCidrs({ refresh: true });
+    this.clusterAddresses = () => kubernetes.tenantExceptCidrs({ refresh: true });
     this.desired = new PrismaGuardDesired(
       prisma,
       () => kubernetes.isCiliumAvailable(),
       this.cluster,
       () => kubernetes.apiserverEndpoints(),
-      () => kubernetes.clusterExceptCidrs(),
+      () => kubernetes.tenantExceptCidrs(),
       HOME_CLUSTER,
       () => registry?.setting(HOME_CLUSTER, 'cnpgOperatorNamespace') || cnpgOperatorNamespace()
     );
@@ -137,13 +137,13 @@ export class GuardConsumer implements OnModuleDestroy {
     const kubernetes = this.kubernetes;
     this.clusterId = clusterId;
     this.cluster = new K8sGuardCluster(() => registry.require(clusterId));
-    this.clusterAddresses = () => kubernetes.clusterExceptCidrs({ refresh: true, clusterId });
+    this.clusterAddresses = () => kubernetes.tenantExceptCidrs({ refresh: true, clusterId });
     this.desired = new PrismaGuardDesired(
       this.prisma,
       () => kubernetes.isCiliumAvailable(clusterId),
       this.cluster,
       () => kubernetes.apiserverEndpoints(clusterId),
-      () => kubernetes.clusterExceptCidrs({ clusterId }),
+      () => kubernetes.tenantExceptCidrs({ clusterId }),
       clusterId,
       () => registry.setting(clusterId, 'cnpgOperatorNamespace') || cnpgOperatorNamespace()
     );

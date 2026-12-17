@@ -799,7 +799,9 @@ export class K8sNamespaceService implements OnModuleInit {
     const failed: string[] = [];
     const kc = this.registry.kc(clusterId);
     if (!kc) {
-      this.logger.warn(`tenant network policy reconcile skipped on cluster ${clusterId}: not connected`);
+      this.logger.warn(
+        `tenant network policy reconcile skipped on cluster ${clusterId}: not connected`
+      );
       return { updated, failed };
     }
     let names: Set<string>;
@@ -871,7 +873,7 @@ export class K8sNamespaceService implements OnModuleInit {
 
       const networkPolicyBody = tenantDenyPolicy(cleanNamespace, {
         allowProtectionProxy: await namespaceHasProtectedIngress(this.prisma, cleanNamespace),
-        clusterExcepts: await this.kubernetes.clusterExceptCidrs({ clusterId: cluster })
+        clusterExcepts: await this.kubernetes.tenantExceptCidrs({ clusterId: cluster })
       });
 
       // Replace on conflict: a namespace created before a configuration change
