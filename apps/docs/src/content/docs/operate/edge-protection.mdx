@@ -1,0 +1,105 @@
+---
+title: Lock apps to Cloudflare or Vercel
+description: Let apps choose Cloudflare, Vercel or neither in front of each domain, refuse traffic that skips that edge, and trust client addresses only from it.
+sidebar:
+  order: 8
+---
+
+Edge protection lets each domain on an app choose what sits in front of it: nothing, Cloudflare, or a Vercel rewrite. A domain can then be locked to its edge, so that requests sent straight to the cluster are refused instead of skipping the edge's firewall. The ingress controller trusts a client address header only when the request provably came through the chosen edge.
+
+It stays off until you turn it on, and it needs HAProxy as the ingress controller. On Traefik and other controllers the Network tab offers no lock and no Vercel option.
+
+## How a request is trusted
+
+Trust comes from how the connection arrives, never from a header the client could send.
+
+| Arrives on                                                   | Treated as | Client address from |
+| ------------------------------------------------------------ | ---------- | ------------------- |
+| The edge port, with Orchard's origin pull client certificate | Cloudflare | `CF-Connecting-IP`  |
+| Port 443, with the app's Vercel token                        | Vercel     | `X-Real-IP`         |
+| Anything else                                                | Direct     | The TCP peer        |
+
+The ingress controller removes every other client address header, then sets `X-Real-IP` and `X-Forwarded-For` from the trusted address and adds `X-Orchard-Via` with the path the request took. `/.well-known/orchard-edge` on any domain answers with that path and address, which is what Orchard's checks use.
+
+Cloudflare and Vercel never sit in front of the same domain. Orchard refuses Cloudflare for a domain that points at Vercel, refuses Vercel for a domain behind Cloudflare, and moves a domain back to direct if either starts happening later.
+
+## Prerequisites
+
+- A Cloudflare zone with Cloudflare for SaaS turned on and a fallback origin that points at the cluster.
+- An API token with Zone / SSL and Certificates / Edit, Zone / Origin Rules / Edit, Zone / DNS / Read and Account / Account Filter Lists / Edit.
+- cert-manager in the cluster.
+
+Orchard never edits DNS records. It only touches the `orchard_edge` hostname list, one origin rule tagged `orchard_edge_origin_port`, its own origin pull certificate and the custom hostnames it created.
+
+## Vercel
+
+Set `EDGE_VERCEL_TOKEN` and `EDGE_VERCEL_TEAM_ID`. When a domain switches to Vercel, Orchard creates one Vercel project for the app in that team, generates a token it never shows, deploys a rewrite to the app's own Orchard domain with the token in a header, and adds the domain to the project. The person only adds the DNS record the Network tab shows. Orchard deletes the project when the app's last Vercel domain goes.
+
+The rewrite target is the app's generated Orchard domain, so it must point straight at the cluster, not through Cloudflare. Generated domains themselves can't use Vercel.
+
+## Rules
+
+Each app can turn on attack mode, a bot challenge, the managed WAF, a rate limit, blocked countries and IP allow and block lists. Orchard writes them to whichever edge the app's domains use:
+
+- **Cloudflare:** one rule per app and kind in the zone's custom firewall and rate limit phases, scoped to the app's hosts and tagged with an `orchard_` ref. Orchard never edits or reorders other rules. Allowed IPs are an exception inside each Orchard rule, so they never skip the zone's own rules. The zone's managed WAF applies to every host and can't be turned off per app.
+- **Vercel:** the firewall of the app's Vercel project: custom rules scoped to the app's domains, OWASP and bot protection managed rulesets.
+
+The kill switch turns every Orchard rule off, and a paused domain drops out of its app's rules.
+
+## Set it up
+
+1. Set `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_ACCOUNT_ID`.
+2. Create the origin pull certificate authority and client certificate with cert-manager in the ingress controller's namespace. The client certificate's Secret is what Orchard uploads to Cloudflare, and the authority's certificate is the only one the edge port accepts:
+
+   ```yaml
+   apiVersion: cert-manager.io/v1
+   kind: Certificate
+   metadata:
+     name: orchard-edge-origin-pull
+     namespace: network
+   spec:
+     commonName: orchard-edge-origin-pull
+     secretName: orchard-edge-origin-pull
+     duration: 8760h
+     renewBefore: 1440h
+     usages: [digital signature, client auth]
+     privateKey: { algorithm: ECDSA, size: 256, rotationPolicy: Always }
+     issuerRef: { kind: Issuer, name: orchard-edge-ca }
+   ```
+
+   Give the authority `rotationPolicy: Never`, so that renewing it keeps the key the running ingress controller already trusts.
+
+3. Give the HAProxy controller the edge port and the host lists:
+   - `--configmap-patternfiles=network/orchard-edge`, with that ConfigMap created empty once. Orchard writes its contents.
+   - The authority's `tls.crt` mounted outside `/etc/haproxy/certs`, because the controller deletes files it does not track there.
+   - A `Frontend` resource that adds a bind on the edge port with `verify: required` and that CA file, referenced from the controller config as `cr-frontend-https`.
+   - A Service port for the edge port. Inside the pod, use a port the controller does not already bind (its HTTPS bind uses 8443).
+4. Add the edge rules to `frontend-config-snippet` and set `ORCHARD_EDGE_LOCKS=observe`. In observe mode the rules only label requests in the access log.
+5. Set `EDGE_ENABLED=true`. Orchard uploads the certificate, creates the list and the origin rule, and starts checking every domain.
+
+`EDGE_ORIGIN_PORT`, `EDGE_GATE_CONFIGMAP` and `EDGE_ORIGIN_PULL_SECRET` change the defaults (`8443`, `network/orchard-edge`, `network/orchard-edge-origin-pull`).
+
+## Roll out without losing client addresses
+
+Do these in order. Each step has a check, and the next step waits for it.
+
+1. **Move Cloudflare traffic to the edge port.** Set the domains that already go through Cloudflare to Cloudflare in Orchard. Wait until the access log shows their traffic with `edge_via` `cloudflare` and none on 443 for a day.
+2. **Stop trusting client address headers elsewhere.** Remove `src-ip-header` from the controller config and turn on the rules that rewrite the address headers. If you do this before step 1, every proxied app sees Cloudflare's addresses instead of its visitors', and per-address limits throttle everyone together.
+3. **Lock domains.** Set a domain to Watch first and check that the log shows no `watch_miss`. Orchard offers Lock only once its check has seen traffic arrive through the edge. Then set `ORCHARD_EDGE_LOCKS=enforce`.
+
+## When something breaks
+
+- **Unlock everything at once:** turn on the kill switch in **Admin > Networking > Edge protection**. Locks become Watch within a minute, with no call to Cloudflare. Traffic keeps going through Cloudflare until DNS changes.
+- **Stop sending traffic to the edge port:** delete the `orchard_edge_origin_port` origin rule in the zone. Cloudflare goes back to port 443.
+- **A domain stopped working after it was locked:** its status in the Network tab says whether traffic still arrives without the edge or the origin still answers it directly.
+
+Orchard reports `orchard.edge.cert_days_left`, `orchard.edge.sync_ok`, `orchard.edge.probe_ok`, `orchard.edge.probe_ms` and `orchard.edge.gate_reloads_hour` through DogStatsD.
+
+## Limits
+
+- **The origin pull certificate is a single point of failure.** If it expires, every locked domain goes down together. cert-manager renews it 60 days before it expires and Orchard uploads the new one. Alert on `orchard.edge.cert_days_left`.
+- **Every change to the host lists reloads HAProxy**, which ends long-lived HTTP/2 streams. Unlocks apply immediately. Other changes are batched every 10 minutes, at most 6 reloads an hour.
+- **Requests through Cloudflare** time out after 125 seconds and are subject to Cloudflare's upload limits.
+- **Custom hostnames on Cloudflare for SaaS Basic** cannot be wildcards, carry metadata or choose a certificate authority.
+- **Locking a domain to Vercel** also locks the app's generated Orchard domain, because that is where Vercel sends the traffic.
+- **The system `curl` on macOS** cannot present a client certificate over TLS 1.3 to the edge port. Use a `curl` built against OpenSSL to test it by hand.
