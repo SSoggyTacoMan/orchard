@@ -1,12 +1,15 @@
 import {
   Injectable,
+  Optional,
   NotFoundException,
   BadRequestException,
   ConflictException
 } from '@nestjs/common';
 import { Prisma, NodePoolAffinityMode } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
+import { AuthorizationService } from '../auth/authorization.service';
+import { requestAuthStorage } from '../auth/request-context';
 
 const SELECTOR_OPERATORS = new Set(['In', 'NotIn', 'Exists', 'DoesNotExist', 'Gt', 'Lt']);
 const TOLERATION_OPERATORS = new Set(['Exists', 'Equal']);
@@ -79,7 +82,37 @@ function validateTolerations(raw: unknown): Prisma.InputJsonValue {
 
 @Injectable()
 export class NodePoolsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly authz?: AuthorizationService,
+    @Optional() private readonly registry?: ClusterRegistryService
+  ) {}
+
+  async callerClusters(userId: string, projectId?: string | null): Promise<string[]> {
+    if (projectId) {
+      await this.authz!.requireProjectView(projectId, userId);
+      const project = await this.prisma.project.findUnique({
+        where: { id: projectId },
+        select: {
+          organizationId: true,
+          environments: { select: { clusterId: true } }
+        }
+      });
+      if (!project) return [];
+      const stamped = [...new Set(project.environments.map((e) => e.clusterId))];
+      if (stamped.length > 0) return stamped;
+      return [await this.registry!.clusterForOrg(project.organizationId)];
+    }
+    const sessionOrg = requestAuthStorage.getStore()?.sessionOrgId;
+    const memberships = await this.prisma.organizationMember.findMany({
+      where: { userId, ...(sessionOrg ? { organizationId: sessionOrg } : {}) },
+      select: { organizationId: true }
+    });
+    const ids = await Promise.all(
+      memberships.map((m) => this.registry!.clusterForOrg(m.organizationId))
+    );
+    return [...new Set(ids)];
+  }
 
   private async validateClusterId(raw: unknown): Promise<string | null> {
     if (raw == null || raw === '') return null;
@@ -123,9 +156,12 @@ export class NodePoolsService {
 
   // Trimmed, safe projection for tenants: friendly names only, no raw
   // selectors/taints. Only pools the superadmin opted into userspace.
-  async listSelectable() {
+  async listSelectable(clusterIds: string[]) {
     return this.prisma.nodePool.findMany({
-      where: { userSelectable: true },
+      where: {
+        userSelectable: true,
+        OR: [{ clusterId: null }, ...(clusterIds.length ? [{ clusterId: { in: clusterIds } }] : [])]
+      },
       orderBy: { name: 'asc' },
       select: { id: true, name: true, slug: true, description: true }
     });

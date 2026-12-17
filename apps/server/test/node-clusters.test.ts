@@ -281,3 +281,116 @@ test('rebinding a pool used on other clusters is a 409 that counts the workloads
   );
   assert.deepEqual(updates, []);
 });
+
+function allowListService(rows: { mode: string; clusterId: string; name: string }[]) {
+  const prisma = {
+    orgNodeAssignment: {
+      findMany: async () =>
+        rows.map((r) => ({
+          mode: r.mode,
+          node: { clusterId: r.clusterId, name: r.name },
+          cpuLimit: null,
+          memoryLimit: null,
+          maxServices: null
+        }))
+    },
+    nodePool: { findUnique: async () => null }
+  };
+  return nodesService(prisma, registry({ namespaces: { 'app-fra': 'fra' } }));
+}
+
+test('an org allowed only on another cluster fails closed at deploy time', async () => {
+  const service = allowListService([
+    { mode: 'allow', clusterId: 'home', name: 'h1' },
+    { mode: 'deny', clusterId: 'fra', name: 'f2' }
+  ]);
+  await assert.rejects(
+    service.getPlacementForOrg('org1', { namespace: 'app-fra' }),
+    (e: unknown) =>
+      e instanceof ConflictException &&
+      /restricted to nodes on home, and none of them are on fra/.test((e as Error).message)
+  );
+  const home = await service.getPlacementForOrg('org1', { namespace: 'app-home' });
+  assert.deepEqual(home.allowedNodes, ['h1']);
+  assert.deepEqual(home.deniedNodes, []);
+});
+
+test('deny rows on other clusters never restrict a workload', async () => {
+  const service = allowListService([{ mode: 'deny', clusterId: 'home', name: 'h1' }]);
+  const fra = await service.getPlacementForOrg('org1', { namespace: 'app-fra' });
+  assert.equal(fra.allowedNodes, null);
+  assert.deepEqual(fra.deniedNodes, []);
+});
+
+test('assigning placement for an org allowed only elsewhere is refused', async () => {
+  const service = allowListService([{ mode: 'allow', clusterId: 'home', name: 'h1' }]);
+  await assert.rejects(
+    service.assertPoolAssignable({
+      nodePoolId: null,
+      userId: 'u1',
+      namespace: 'app-fra',
+      organizationId: 'org1'
+    }),
+    (e: unknown) => e instanceof ConflictException
+  );
+  await service.assertPoolAssignable({
+    userId: 'u1',
+    namespace: 'app-fra',
+    organizationId: 'org1'
+  });
+  await assert.rejects(
+    service.assertOrgPlaceable({ namespace: 'app-fra', organizationId: 'org1' }),
+    (e: unknown) => e instanceof ConflictException
+  );
+});
+
+function tenantPools(opts: {
+  projectEnvs?: string[];
+  orgCluster?: string;
+  memberships?: string[];
+}) {
+  const where: any[] = [];
+  const viewed: string[] = [];
+  const prisma = {
+    project: {
+      findUnique: async () => ({
+        organizationId: 'org1',
+        environments: (opts.projectEnvs ?? []).map((clusterId) => ({ clusterId }))
+      })
+    },
+    organizationMember: {
+      findMany: async () => (opts.memberships ?? []).map((organizationId) => ({ organizationId }))
+    },
+    nodePool: {
+      findMany: async (args: any) => {
+        where.push(args.where);
+        return [];
+      }
+    }
+  };
+  const authz = {
+    requireProjectView: async (projectId: string) => {
+      viewed.push(projectId);
+      return {};
+    }
+  };
+  const reg = {
+    clusterForOrg: async (org: string) => (org === 'org2' ? 'fra' : (opts.orgCluster ?? 'home'))
+  };
+  return { service: new NodePoolsService(prisma as any, authz as any, reg as any), where, viewed };
+}
+
+test('tenants only see pools for their project cluster or for any cluster', async () => {
+  const { service, where, viewed } = tenantPools({ projectEnvs: ['fra'] });
+  await service.listSelectable(await service.callerClusters('u1', 'p1'));
+  assert.deepEqual(viewed, ['p1']);
+  assert.deepEqual(where[0], {
+    userSelectable: true,
+    OR: [{ clusterId: null }, { clusterId: { in: ['fra'] } }]
+  });
+});
+
+test('without a project, tenants see pools for the clusters of their orgs', async () => {
+  const { service } = tenantPools({ memberships: ['org1', 'org2'] });
+  assert.deepEqual((await service.callerClusters('u1', null)).sort(), ['fra', 'home']);
+});

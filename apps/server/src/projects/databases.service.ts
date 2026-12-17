@@ -96,6 +96,7 @@ import {
   resolvePublicHost,
   type ResolvedHost
 } from '../notifications/webhook-guard';
+import { clusterPublicIp } from '../kubernetes/public-address';
 
 /** The org fields that locate a managed database's backups in R2. */
 export type OrgR2 = {
@@ -234,10 +235,11 @@ export class DatabasesService {
   async resolveDatabasePlacement(
     organizationId: string,
     nodePoolId: string | null | undefined,
-    placementOverride: unknown
+    placementOverride: unknown,
+    namespace: string
   ) {
-    const org = await this.nodesService.getPlacementForOrg(organizationId);
-    const pool = await this.nodesService.resolvePool(nodePoolId ?? null);
+    const org = await this.nodesService.getPlacementForOrg(organizationId, { namespace });
+    const pool = await this.nodesService.resolvePool(nodePoolId ?? null, { namespace });
     const override = this.nodesService.toPlacementOverride(placementOverride ?? null);
     return buildPlacement({
       allowedNodes: org.allowedNodes,
@@ -859,12 +861,15 @@ export class DatabasesService {
     await this.nodesService.assertPoolAssignable({
       nodePoolId: data.nodePoolId,
       placementOverride: data.placementOverride,
-      userId: user.id
+      userId: user.id,
+      namespace,
+      organizationId: project.organizationId
     });
     const dbPlacement = await this.resolveDatabasePlacement(
       project.organizationId,
       data.nodePoolId ?? null,
-      data.placementOverride ?? null
+      data.placementOverride ?? null,
+      namespace
     );
 
     const databaseId = randomUUID();
@@ -3059,17 +3064,11 @@ export class DatabasesService {
   }
 
   private clusterPublicIp(clusterId: string): string {
-    if (clusterId === HOME_CLUSTER) {
-      return (
-        (this.registry.settings(HOME_CLUSTER).publicExposureIp ?? '').trim() ||
-        this.instanceConfig.defaultPublicIp()
-      );
-    }
-    return (this.registry.setting(clusterId, 'publicExposureIp') ?? '').trim();
+    return clusterPublicIp(this.registry, clusterId, () => this.instanceConfig.defaultPublicIp());
   }
 
-  private livePublicPorts(ip: string): Promise<number[]> {
-    return readHeldPorts(ip, () => this.k8sNetwork.listInUsePortsOnIp(ip, 'TCP'));
+  private livePublicPorts(ip: string, namespace: string): Promise<number[]> {
+    return readHeldPorts(ip, () => this.k8sNetwork.listInUsePortsOnIp(ip, 'TCP', namespace));
   }
 
   async enableDatabasePublic(databaseId: string, clerkId: string, userData?: any) {
@@ -3116,13 +3115,13 @@ export class DatabasesService {
     const keep = await this.keepsPublicPortNumbers();
     const reuse = database.publicIp === ip && database.publicPort ? database.publicPort : null;
     const previous = { publicIp: database.publicIp, publicPort: database.publicPort };
-    const live = reuse === null ? await this.livePublicPorts(ip) : [];
+    const live = reuse === null ? await this.livePublicPorts(ip, database.namespace) : [];
     const port = await withPublicPortLock(this.prisma, ip, async (tx) => {
       await assertOrgCanExposePublicPort(tx, organizationId, { keptNumbers: keep });
       if (reuse !== null) return reuse;
       const taken = await takenPublicPorts(tx, {
         ip,
-        defaultIp: clusterIp,
+        defaultIp: (clusterId) => this.clusterPublicIp(clusterId),
         protocol: 'TCP',
         reservations: keep,
         live,

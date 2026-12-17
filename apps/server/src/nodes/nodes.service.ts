@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus
@@ -36,6 +37,10 @@ export function poolAppliesToCluster(
 ): boolean {
   if (!poolClusterId) return true;
   return poolClusterId === clusterId;
+}
+
+function placementChanges(input: { nodePoolId?: unknown; placementOverride?: unknown }) {
+  return input.nodePoolId !== undefined || input.placementOverride !== undefined;
 }
 
 type PodUsage = Pick<
@@ -502,13 +507,24 @@ export class NodesService {
       maxServices: number | null;
     }[];
   }> {
-    const clusterId = await this.clusterForScope({ organizationId, ...(scope ?? {}) });
-    const assignments = await this.prisma.orgNodeAssignment.findMany({
-      where: { organizationId, ...(clusterId ? { node: { clusterId } } : {}) },
+    const clusterId =
+      (await this.clusterForScope({ organizationId, ...(scope ?? {}) })) ?? HOME_CLUSTER;
+    const all = await this.prisma.orgNodeAssignment.findMany({
+      where: { organizationId },
       include: { node: true }
     });
+    const assignments = all.filter((a) => a.node.clusterId === clusterId);
     const allows = assignments.filter((a) => a.mode === 'allow');
     const denies = assignments.filter((a) => a.mode === 'deny');
+    const allowedElsewhere = all.filter(
+      (a) => a.mode === 'allow' && a.node.clusterId !== clusterId
+    );
+    if (allows.length === 0 && allowedElsewhere.length > 0) {
+      const names = [...new Set(allowedElsewhere.map((a) => this.registry.name(a.node.clusterId)))];
+      throw new ConflictException(
+        `This organization is restricted to nodes on ${names.join(', ')}, and none of them are on ${this.registry.name(clusterId)}`
+      );
+    }
     return {
       allowedNodes: allows.length > 0 ? allows.map((a) => a.node.name) : null,
       deniedNodes: denies.map((a) => a.node.name),
@@ -605,12 +621,16 @@ export class NodesService {
     const { nodePoolId, placementOverride, userId } = input;
     if (await this.authz.isUnrestrictedSuperAdmin(userId)) {
       await this.assertPoolOnCluster(nodePoolId, input);
+      if (placementChanges(input)) await this.assertOrgPlaceable(input);
       return;
     }
     if (placementOverride != null) {
       throw new ForbiddenException('placementOverride can only be set by superadmins');
     }
-    if (!nodePoolId) return;
+    if (!nodePoolId) {
+      if (placementChanges(input)) await this.assertOrgPlaceable(input);
+      return;
+    }
     if (!(await this.settings.isUserspaceSchedulingEnabled())) {
       throw new ForbiddenException("Node pool selection isn't enabled on this instance");
     }
@@ -623,6 +643,21 @@ export class NodesService {
       throw new ForbiddenException("That node pool isn't available for selection");
     }
     await this.assertPoolOnCluster(nodePoolId, input);
+    await this.assertOrgPlaceable(input);
+  }
+
+  async projectScope(projectId: string): Promise<PlacementScope> {
+    const project = await this.prisma.project.findUnique({
+      where: { id: projectId },
+      select: { namespace: true, organizationId: true }
+    });
+    if (!project) throw new NotFoundException('Project not found');
+    return { namespace: project.namespace, organizationId: project.organizationId };
+  }
+
+  async assertOrgPlaceable(scope: PlacementScope) {
+    if (!scope.organizationId) return;
+    await this.getPlacementForOrg(scope.organizationId, scope);
   }
 
   private async assertPoolOnCluster(nodePoolId: string | null | undefined, scope: PlacementScope) {

@@ -107,10 +107,11 @@ export class JobsOrchestratorService {
   // node pool + superadmin raw override, merged into affinity + tolerations.
   private async resolveJobPlacement(
     job: { nodePoolId?: string | null; placementOverride?: unknown },
-    organizationId: string
+    organizationId: string,
+    namespace: string
   ): Promise<ResolvedPlacement> {
-    const org = await this.nodes.getPlacementForOrg(organizationId);
-    const pool = await this.nodes.resolvePool(job.nodePoolId ?? null);
+    const org = await this.nodes.getPlacementForOrg(organizationId, { namespace });
+    const pool = await this.nodes.resolvePool(job.nodePoolId ?? null, { namespace });
     const override = this.nodes.toPlacementOverride(job.placementOverride ?? null);
     return buildPlacement({
       allowedNodes: org.allowedNodes,
@@ -425,7 +426,7 @@ export class JobsOrchestratorService {
       projectId: job.project.id,
       organizationId: job.project.organizationId,
       namespace,
-      placement: await this.resolveJobPlacement(job, job.project.organizationId),
+      placement: await this.resolveJobPlacement(job, job.project.organizationId, namespace),
       pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id)
     };
 
@@ -641,7 +642,11 @@ export class JobsOrchestratorService {
       projectId: job.project.id,
       organizationId: job.project.organizationId,
       namespace: job.project.namespace,
-      placement: await this.resolveJobPlacement(job, job.project.organizationId),
+      placement: await this.resolveJobPlacement(
+        job,
+        job.project.organizationId,
+        job.project.namespace
+      ),
       pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id)
     };
 
@@ -806,7 +811,11 @@ export class JobsOrchestratorService {
       projectId: job.project.id,
       organizationId: job.project.organizationId,
       namespace: job.project.namespace,
-      placement: await this.resolveJobPlacement(job, job.project.organizationId),
+      placement: await this.resolveJobPlacement(
+        job,
+        job.project.organizationId,
+        job.project.namespace
+      ),
       pullSecretRegistries: await this.registryCredentials.registriesFor(job.project.id)
     };
 
@@ -1222,7 +1231,11 @@ export class JobsOrchestratorService {
       projectId: run.job.project.id,
       organizationId: run.job.project.organizationId,
       namespace: run.job.project.namespace,
-      placement: await this.resolveJobPlacement(run.job, run.job.project.organizationId)
+      placement: await this.resolveJobPlacement(
+        run.job,
+        run.job.project.organizationId,
+        run.job.project.namespace
+      )
     };
 
     if (!RUN_ACTIVE_STATUSES.includes(run.status as any)) {

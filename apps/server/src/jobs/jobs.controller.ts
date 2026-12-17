@@ -97,11 +97,14 @@ export class JobsController {
       userData(req),
       'create jobs'
     );
+    const placementScope = await this.nodes.projectScope(projectId);
     await this.nodes.assertPoolAssignable({
       nodePoolId: body?.nodePoolId,
       placementOverride: body?.placementOverride,
-      userId: user.id
+      userId: user.id,
+      ...placementScope
     });
+    await this.nodes.assertOrgPlaceable(placementScope);
     const job = await this.jobs.createJob(projectId, body ?? ({} as JobInput), user.id);
     await this.orchestrator.syncCronJob(job.id, { recreate: true }).catch(() => {});
     await this.audit.log({
@@ -128,7 +131,9 @@ export class JobsController {
     await this.nodes.assertPoolAssignable({
       nodePoolId: body?.nodePoolId,
       placementOverride: body?.placementOverride,
-      userId: user.id
+      userId: user.id,
+      namespace: job.project.namespace,
+      organizationId: job.project.organizationId
     });
     const updated = await this.jobs.updateJob(id, body ?? {});
     await this.orchestrator.syncCronJob(id, { recreate: true }).catch(() => {});

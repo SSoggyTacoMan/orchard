@@ -1,4 +1,15 @@
-import { Controller, Get, Post, Patch, Delete, Param, Body, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Param,
+  Body,
+  Query,
+  Req,
+  UseGuards
+} from '@nestjs/common';
 import { NodePoolsService, NodePoolInput } from './node-pools.service';
 import { Auth } from '../auth/decorators';
 import { UserspaceSchedulingGuard } from './userspace-scheduling.guard';
@@ -47,7 +58,9 @@ export class UserNodePoolsController {
   constructor(private readonly pools: NodePoolsService) {}
 
   @Get()
-  async list() {
-    return this.pools.listSelectable();
+  async list(@Req() req: any, @Query('projectId') projectId?: string) {
+    const userId = req.auth?.userId;
+    if (!userId) return [];
+    return this.pools.listSelectable(await this.pools.callerClusters(userId, projectId || null));
   }
 }
