@@ -290,7 +290,7 @@ export class JobsSyncService {
       }
 
       await this.informer
-        .processJob('update', item)
+        .processJob('update', item, clusterId)
         .catch((err) => this.logger.warn(`adopt processJob failed: ${err?.message}`));
     }
   }

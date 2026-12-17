@@ -126,13 +126,17 @@ export class K8sJobInformerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async processJob(type: 'add' | 'update' | 'delete', job: k8s.V1Job): Promise<void> {
+  async processJob(
+    type: 'add' | 'update' | 'delete',
+    job: k8s.V1Job,
+    sourceClusterId: string = HOME_CLUSTER
+  ): Promise<void> {
     const uid = job.metadata?.uid;
     const jobId = job.metadata?.labels?.[LABEL_JOB_ID];
     const runId = job.metadata?.labels?.[LABEL_RUN_ID];
     const namespace = job.metadata?.namespace;
     if (!uid || !jobId || !namespace) return;
-    if ((await this.clusters.clusterOf(namespace)) !== HOME_CLUSTER) return;
+    if ((await this.clusters.clusterOf(namespace)) !== sourceClusterId) return;
 
     if (type === 'delete') {
       await this.onK8sJobDeleted(uid, namespace);
@@ -145,7 +149,7 @@ export class K8sJobInformerService implements OnModuleInit, OnModuleDestroy {
         select: { id: true }
       });
       if (!known) {
-        await this.orchestrator.materializeCronRun(job);
+        await this.orchestrator.materializeCronRun(job, sourceClusterId);
       }
     }
 
