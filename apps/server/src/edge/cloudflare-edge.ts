@@ -52,7 +52,7 @@ function sleep(ms: number) {
 }
 
 export function originRuleExpression(listName = ORCHARD_LIST_NAME): string {
-  return `http.host in $${listName}`;
+  return `(http.host in $${listName} and ssl)`;
 }
 
 export function wildcardCandidates(host: string, zoneName: string | null): string[] {

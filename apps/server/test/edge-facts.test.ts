@@ -388,7 +388,7 @@ test('cloudflare helpers: wildcard candidates stay inside the zone, rule express
     '*.hackclub.com'
   ]);
   assert.deepEqual(wildcardCandidates('app.hackclub.com', 'hackclub.com'), ['*.hackclub.com']);
-  assert.equal(originRuleExpression(), 'http.host in $orchard_edge');
+  assert.equal(originRuleExpression(), '(http.host in $orchard_edge and ssl)');
 });
 
 test('vercel.json routes each public domain with the env token and its own host', () => {
