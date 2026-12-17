@@ -40,7 +40,10 @@ export function fakeClusterRegistry(
   return buildRegistry({ kc: homeKc }, opts);
 }
 
-function buildRegistry(kubernetes: { kc: unknown }, opts: FakeRegistryOptions): ClusterRegistryService {
+function buildRegistry(
+  kubernetes: { kc: unknown },
+  opts: FakeRegistryOptions
+): ClusterRegistryService {
   const namespaces = opts.namespaces ?? {};
   const prisma: any = {
     cluster: { findMany: async () => [] },
@@ -59,11 +62,9 @@ function buildRegistry(kubernetes: { kc: unknown }, opts: FakeRegistryOptions): 
       })
     }
   };
-  const registry = new ClusterRegistryService(
-    kubernetes as any,
-    prisma,
-    { decrypt: (v: string) => v } as any
-  );
+  const registry = new ClusterRegistryService(kubernetes as any, prisma, {
+    decrypt: (v: string) => v
+  } as any);
   const clusters: Map<string, any> = (registry as any).clusters;
   clusters.get(HOME_CLUSTER).settings = opts.homeSettings ?? {};
   for (const [id, member] of Object.entries(opts.members ?? {})) {

@@ -73,9 +73,7 @@ export function wildcardDomainsFrom(
 
   if (explicit.length) return explicit;
 
-  const appDomain = (appDomainRaw || '')
-    .trim()
-    .replace(/^\.+|\.+$/g, '');
+  const appDomain = (appDomainRaw || '').trim().replace(/^\.+|\.+$/g, '');
   if (!appDomain) return [];
 
   return [{ suffix: `.${appDomain}`, secret: null }];
@@ -247,7 +245,8 @@ export function ingressPublicUrl(
   if (!name) return '';
   const tls = ingressTlsEnabled(ing);
   const resolved =
-    ports ?? (ing.namespace && publicPortsResolver ? publicPortsResolver(ing.namespace) : undefined);
+    ports ??
+    (ing.namespace && publicPortsResolver ? publicPortsResolver(ing.namespace) : undefined);
   const configured =
     (resolved
       ? tls

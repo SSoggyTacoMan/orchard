@@ -33,7 +33,12 @@ function network(calls: Call[]) {
       return { server: 'https://x' };
     }
   };
-  return new (K8sNetworkService as any)({}, kube, { onAcquired() {} }, fakeClusterRegistry(kube.kc)) as K8sNetworkService;
+  return new (K8sNetworkService as any)(
+    {},
+    kube,
+    { onAcquired() {} },
+    fakeClusterRegistry(kube.kc)
+  ) as K8sNetworkService;
 }
 
 async function exposedPolicy(preserveClientIp?: boolean) {

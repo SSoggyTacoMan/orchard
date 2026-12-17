@@ -174,7 +174,9 @@ export class K8sNetworkService implements OnModuleInit {
 
     const wildcards = clusterWildcardDomains(this.registry, clusterId).filter((w) => !!w.secret);
     if (wildcards.length === 0) return;
-    const sourceNamespace = (this.registry.setting(clusterId, 'wildcardTlsSourceNamespace') || '').trim();
+    const sourceNamespace = (
+      this.registry.setting(clusterId, 'wildcardTlsSourceNamespace') || ''
+    ).trim();
     if (!sourceNamespace) {
       if (clusterId !== HOME_CLUSTER && !this.wildcardSourceMissingLogged.has(clusterId)) {
         this.wildcardSourceMissingLogged.add(clusterId);

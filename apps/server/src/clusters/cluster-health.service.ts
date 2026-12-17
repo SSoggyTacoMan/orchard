@@ -46,10 +46,9 @@ export function isolationMessage(isolation: IsolationOutcome): string | null {
     return `Orchard couldn't verify tenant isolation on this cluster, so no organization can be placed on it yet: ${isolation.error}`;
   }
   if (!isolation.gaps.length) return null;
-  return [
-    'Not ready for organizations yet. This cluster is missing:',
-    ...isolation.gaps
-  ].join('\n');
+  return ['Not ready for organizations yet. This cluster is missing:', ...isolation.gaps].join(
+    '\n'
+  );
 }
 
 export interface NextClusterState {

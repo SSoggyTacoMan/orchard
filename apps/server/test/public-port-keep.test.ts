@@ -115,7 +115,11 @@ function harness(setup: Setup = {}) {
 
   const service = Object.create(DeploymentsService.prototype) as any;
   service.instanceSettings = settings;
-  service.clusters = { settings: () => ({}), setting: () => undefined, clusterOf: async () => 'home' };
+  service.clusters = {
+    settings: () => ({}),
+    setting: () => undefined,
+    clusterOf: async () => 'home'
+  };
   service.access = {
     assertServicePortEditor: async (_d: string, _s: string, portId: string) => {
       const row = rows.find((r) => r.id === portId)!;
@@ -920,7 +924,11 @@ test(
       { name: 'api', servicePort: 81, containerPort: 4001, protocol: 'TCP' }
     ];
     const service = Object.create(DeploymentsService.prototype) as any;
-    service.clusters = { settings: () => ({}), setting: () => undefined, clusterOf: async () => 'home' };
+    service.clusters = {
+      settings: () => ({}),
+      setting: () => undefined,
+      clusterOf: async () => 'home'
+    };
     const record = {
       id: 's1',
       name: 'game',

@@ -9,7 +9,10 @@ test('the boot repair of protection proxies waits for leadership', () => {
   const service = new K8sNetworkService(
     {} as any,
     {} as any,
-    { onAcquired: (listener: () => void) => listeners.push(listener), isLeader: () => false } as any,
+    {
+      onAcquired: (listener: () => void) => listeners.push(listener),
+      isLeader: () => false
+    } as any,
     {} as any
   );
   const passes: string[] = [];

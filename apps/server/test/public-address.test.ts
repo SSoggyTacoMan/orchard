@@ -13,8 +13,14 @@ function registry(settings: Record<string, Record<string, string>>, envs: Record
 
 test('a member cluster never falls back to the home address', async () => {
   const r = registry({ fra: {} }, { 'acme-web-aaaaaa': 'fra' });
-  assert.equal(clusterPublicIp(r, 'fra', () => '1.1.1.1'), '');
-  assert.equal(clusterPublicIp(r, 'home', () => '1.1.1.1'), '1.1.1.1');
+  assert.equal(
+    clusterPublicIp(r, 'fra', () => '1.1.1.1'),
+    ''
+  );
+  assert.equal(
+    clusterPublicIp(r, 'home', () => '1.1.1.1'),
+    '1.1.1.1'
+  );
   assert.equal(await publicIpForNamespace(r, 'acme-web-aaaaaa', null, () => '1.1.1.1'), '');
 });
 

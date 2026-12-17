@@ -67,7 +67,12 @@ test('createIngress drops a tenant-chosen issuer but keeps the platform one', as
   const calls: { method: string; args: any[] }[] = [];
   const kube: any = new (KubernetesService as any)({});
   kube.kc = fakeKc(calls);
-  const net = new (K8sNetworkService as any)({}, kube, { onAcquired() {} }, fakeClusterRegistry(kube.kc));
+  const net = new (K8sNetworkService as any)(
+    {},
+    kube,
+    { onAcquired() {} },
+    fakeClusterRegistry(kube.kc)
+  );
   const base = {
     namespace: 'ns',
     name: 'i',
