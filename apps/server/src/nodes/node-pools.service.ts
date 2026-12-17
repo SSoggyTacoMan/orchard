@@ -1,6 +1,12 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException
+} from '@nestjs/common';
 import { Prisma, NodePoolAffinityMode } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 
 const SELECTOR_OPERATORS = new Set(['In', 'NotIn', 'Exists', 'DoesNotExist', 'Gt', 'Lt']);
 const TOLERATION_OPERATORS = new Set(['Exists', 'Equal']);
@@ -13,6 +19,7 @@ export interface NodePoolInput {
   tolerations?: unknown;
   affinityMode?: NodePoolAffinityMode;
   userSelectable?: boolean;
+  clusterId?: string | null;
 }
 
 function slugify(name: string): string {
@@ -74,6 +81,38 @@ function validateTolerations(raw: unknown): Prisma.InputJsonValue {
 export class NodePoolsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private async validateClusterId(raw: unknown): Promise<string | null> {
+    if (raw == null || raw === '') return null;
+    if (typeof raw !== 'string') throw new BadRequestException('clusterId must be a string');
+    const cluster = await this.prisma.cluster.findUnique({
+      where: { id: raw },
+      select: { id: true }
+    });
+    if (!cluster) throw new BadRequestException(`Unknown cluster "${raw}"`);
+    return cluster.id;
+  }
+
+  private async assertNoWorkloadsElsewhere(poolId: string, clusterId: string) {
+    const elsewhere = {
+      nodePoolId: poolId,
+      OR: [
+        { environment: { clusterId: { not: clusterId } } },
+        ...(clusterId === HOME_CLUSTER ? [] : [{ environmentId: null }])
+      ]
+    };
+    const [deployments, jobs, databases] = await Promise.all([
+      this.prisma.deployment.count({ where: elsewhere }),
+      this.prisma.job.count({ where: elsewhere }),
+      this.prisma.database.count({ where: elsewhere })
+    ]);
+    const total = deployments + jobs + databases;
+    if (total > 0) {
+      throw new ConflictException(
+        `${total} workload${total === 1 ? '' : 's'} on other clusters would lose this pool. Move ${total === 1 ? 'it' : 'them'} off the pool before binding it to cluster ${clusterId}.`
+      );
+    }
+  }
+
   // Full detail for superadmins, including how many workloads reference each pool.
   async list() {
     return this.prisma.nodePool.findMany({
@@ -116,7 +155,8 @@ export class NodePoolsService {
         nodeSelector: validateNodeSelector(input.nodeSelector),
         tolerations: validateTolerations(input.tolerations),
         affinityMode: input.affinityMode ?? 'preferred',
-        userSelectable: input.userSelectable ?? false
+        userSelectable: input.userSelectable ?? false,
+        clusterId: await this.validateClusterId(input.clusterId)
       }
     });
   }
@@ -136,6 +176,13 @@ export class NodePoolsService {
     if (input.tolerations !== undefined) data.tolerations = validateTolerations(input.tolerations);
     if (input.affinityMode !== undefined) data.affinityMode = input.affinityMode;
     if (input.userSelectable !== undefined) data.userSelectable = input.userSelectable;
+    if (input.clusterId !== undefined) {
+      const clusterId = await this.validateClusterId(input.clusterId);
+      if (clusterId && clusterId !== pool.clusterId) {
+        await this.assertNoWorkloadsElsewhere(id, clusterId);
+      }
+      data.cluster = clusterId ? { connect: { id: clusterId } } : { disconnect: true };
+    }
     return this.prisma.nodePool.update({ where: { id }, data });
   }
 

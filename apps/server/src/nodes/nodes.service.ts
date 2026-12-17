@@ -1,12 +1,13 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus
 } from '@nestjs/common';
-import type * as k8s from '@kubernetes/client-node';
+import * as k8s from '@kubernetes/client-node';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { KubernetesService } from '../kubernetes/kubernetes.service';
@@ -18,8 +19,29 @@ import { mapNodeToRow, NodeTaint } from './node-mapping';
 import { nodeTransitions, type NodeTransition } from './node-transitions';
 import type { PoolPlacement, PlacementOverride } from '../kubernetes/kubernetes.service';
 import { AuditService } from '../audit/audit.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
+import { clusterPods, type PodSnapshot } from '../kubernetes/cluster-snapshot';
 
 const TAINT_EFFECTS = new Set(['NoSchedule', 'PreferNoSchedule', 'NoExecute']);
+
+export interface PlacementScope {
+  clusterId?: string | null;
+  namespace?: string | null;
+  organizationId?: string | null;
+}
+
+export function poolAppliesToCluster(
+  poolClusterId: string | null | undefined,
+  clusterId: string | null | undefined
+): boolean {
+  if (!poolClusterId) return true;
+  return poolClusterId === clusterId;
+}
+
+type PodUsage = Pick<
+  PodSnapshot,
+  'nodeName' | 'namespace' | 'podName' | 'cpuRequestMilli' | 'memoryRequestBytes'
+>;
 
 interface AssignmentInput {
   mode?: 'allow' | 'deny';
@@ -30,13 +52,52 @@ interface AssignmentInput {
 
 @Injectable()
 export class NodesService {
+  private readonly logger = new Logger(NodesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly k8s: KubernetesService,
     private readonly authz: AuthorizationService,
     private readonly settings: InstanceSettingsService,
-    private readonly audit: AuditService
+    private readonly audit: AuditService,
+    private readonly registry: ClusterRegistryService
   ) {}
+
+  private async clusterForScope(scope?: PlacementScope | null): Promise<string | null> {
+    if (!scope) return null;
+    if (scope.clusterId) return scope.clusterId;
+    if (scope.namespace) return this.registry.clusterOf(scope.namespace);
+    if (scope.organizationId) return this.registry.clusterForOrg(scope.organizationId);
+    return null;
+  }
+
+  private async podUsage(clusterId: string): Promise<PodUsage[]> {
+    if (clusterId === HOME_CLUSTER) return this.k8s.getClusterPodUsage();
+    return clusterPods(this.registry.kc(clusterId), { clusterId });
+  }
+
+  private async patchClusterNode(clusterId: string, name: string, patch: object) {
+    if (clusterId === HOME_CLUSTER) return this.k8s.patchNode(name, patch);
+    const api = this.registry.require(clusterId).makeApiClient(k8s.CoreV1Api);
+    const res = await api.patchNode(
+      name,
+      patch,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { headers: { 'Content-Type': 'application/merge-patch+json' } }
+    );
+    return res.body;
+  }
+
+  private async listClusterNodes(clusterId: string): Promise<k8s.V1Node[]> {
+    if (clusterId === HOME_CLUSTER) return this.k8s.listClusterNodes();
+    const api = this.registry.require(clusterId).makeApiClient(k8s.CoreV1Api);
+    const res = await api.listNode();
+    return res.body.items;
+  }
 
   /**
    * Map the namespaces a set of pods live in to their owning organization.
@@ -67,27 +128,45 @@ export class NodesService {
   // Full reconcile against the live cluster. The node informer keeps the table
   // fresh in the steady state; this is the manual/forced-refresh path (and the
   // cold-start fallback when no informer is running).
-  async syncFromCluster() {
-    const live = await this.k8s.listClusterNodes();
-    for (const n of live) {
-      const row = mapNodeToRow(n);
-      if (row) await this.upsertNodeRow(row, new Date());
+  async syncFromCluster(clusterId?: string) {
+    const targets = clusterId ? [clusterId] : this.registry.usableIds();
+    let synced = 0;
+    const clusters: { clusterId: string; synced: number; error?: string }[] = [];
+    for (const id of targets) {
+      let live: k8s.V1Node[];
+      try {
+        live = await this.listClusterNodes(id);
+      } catch (err) {
+        clusters.push({ clusterId: id, synced: 0, error: k8sErrorMessage(err) });
+        continue;
+      }
+      for (const n of live) {
+        const row = mapNodeToRow(n);
+        if (row) await this.upsertNodeRow(row, new Date(), id);
+      }
+      synced += live.length;
+      clusters.push({ clusterId: id, synced: live.length });
     }
-    return { synced: live.length };
+    return { synced, clusters };
   }
 
   // Upsert a single node snapshot. Shared with the node informer so live-watch
   // events and manual reconcile write identical rows. Capacity is always
   // overwritten from the cluster (measured); admin caps live in updateNode.
-  async upsertNodeRow(row: ReturnType<typeof mapNodeToRow>, seenAt = new Date()) {
+  async upsertNodeRow(
+    row: ReturnType<typeof mapNodeToRow>,
+    seenAt = new Date(),
+    clusterId: string = HOME_CLUSTER
+  ) {
     if (!row) return;
     const previous = await this.prisma.node.findUnique({
-      where: { name: row.name },
+      where: { clusterId_name: { clusterId, name: row.name } },
       select: { schedulable: true, taints: true }
     });
     await this.prisma.node.upsert({
-      where: { name: row.name },
+      where: { clusterId_name: { clusterId, name: row.name } },
       create: {
+        clusterId,
         name: row.name,
         labels: row.labels,
         taints: row.taints as unknown as Prisma.InputJsonValue,
@@ -115,27 +194,37 @@ export class NodesService {
         : null,
       { schedulable: row.schedulable, taints: row.taints }
     );
-    if (transitions.length > 0) await this.recordNodeTransitions(row.name, transitions, seenAt);
+    if (transitions.length > 0) {
+      await this.recordNodeTransitions(clusterId, row.name, transitions, seenAt);
+    }
   }
 
-  private async recordNodeTransitions(nodeName: string, transitions: NodeTransition[], at: Date) {
+  private async recordNodeTransitions(
+    clusterId: string,
+    nodeName: string,
+    transitions: NodeTransition[],
+    at: Date
+  ) {
     const pods = await this.prisma.pod.findMany({
       where: { nodeName },
       select: { deploymentId: true, name: true, deployment: { select: { namespace: true } } }
     });
     const byDeployment = new Map<string, { namespace: string; pod: string }>();
     for (const pod of pods) {
+      if ((await this.registry.clusterOf(pod.deployment.namespace)) !== clusterId) continue;
       if (!byDeployment.has(pod.deploymentId)) {
         byDeployment.set(pod.deploymentId, { namespace: pod.deployment.namespace, pod: pod.name });
       }
     }
+    const keyNode = clusterId === HOME_CLUSTER ? nodeName : `${clusterId}/${nodeName}`;
     for (const t of transitions) {
       for (const [deploymentId, ref] of byDeployment) {
+        const key = `node:${keyNode}:${t.reason}:${deploymentId}:${at.getTime()}`;
         await this.prisma.clusterEvent
           .upsert({
-            where: { key: `node:${nodeName}:${t.reason}:${deploymentId}:${at.getTime()}` },
+            where: { key },
             create: {
-              key: `node:${nodeName}:${t.reason}:${deploymentId}:${at.getTime()}`,
+              key,
               deploymentId,
               namespace: ref.namespace,
               kind: 'node',
@@ -155,30 +244,34 @@ export class NodesService {
 
   // A node object was removed from the cluster. Drop the row; its per-org
   // assignments cascade away (schema onDelete: Cascade).
-  async removeNodeByName(name: string) {
-    await this.prisma.node.deleteMany({ where: { name } });
+  async removeNodeByName(name: string, clusterId: string = HOME_CLUSTER) {
+    await this.prisma.node.deleteMany({ where: { clusterId, name } });
   }
 
   async listNodes() {
-    // Reads come straight from the DB: the node informer keeps it current.
     const nodes = await this.prisma.node.findMany({
-      orderBy: { name: 'asc' },
+      orderBy: [{ clusterId: 'asc' }, { name: 'asc' }],
       include: {
         _count: { select: { assignments: true } }
       }
     });
-    const usage = await this.k8s.getClusterPodUsage();
+    const clusterIds = [...new Set(nodes.map((n) => n.clusterId))];
     const perNode = new Map<string, { cpuMilli: number; memBytes: number; pods: number }>();
-    for (const p of usage) {
-      if (!p.nodeName) continue;
-      const cur = perNode.get(p.nodeName) || { cpuMilli: 0, memBytes: 0, pods: 0 };
-      cur.cpuMilli += p.cpuRequestMilli;
-      cur.memBytes += p.memoryRequestBytes;
-      cur.pods += 1;
-      perNode.set(p.nodeName, cur);
-    }
+    await Promise.all(
+      clusterIds.map(async (clusterId) => {
+        for (const p of await this.podUsage(clusterId)) {
+          if (!p.nodeName) continue;
+          const key = `${clusterId}/${p.nodeName}`;
+          const cur = perNode.get(key) || { cpuMilli: 0, memBytes: 0, pods: 0 };
+          cur.cpuMilli += p.cpuRequestMilli;
+          cur.memBytes += p.memoryRequestBytes;
+          cur.pods += 1;
+          perNode.set(key, cur);
+        }
+      })
+    );
     return nodes.map((n) => {
-      const u = perNode.get(n.name) || { cpuMilli: 0, memBytes: 0, pods: 0 };
+      const u = perNode.get(`${n.clusterId}/${n.name}`) || { cpuMilli: 0, memBytes: 0, pods: 0 };
       return {
         ...n,
         usage: {
@@ -204,7 +297,7 @@ export class NodesService {
     });
     if (!node) throw new NotFoundException('Node not found');
 
-    const usage = await this.k8s.getClusterPodUsage();
+    const usage = await this.podUsage(node.clusterId);
     const onThisNode = usage.filter((p) => p.nodeName === node.name);
     // Aggregate per-org usage using the "leaf.project" or namespace label. Namespaces are per-project;
     // we join by project.namespace → project.organizationId.
@@ -261,14 +354,17 @@ export class NodesService {
   }
 
   private async setSchedulable(
-    node: { id: string; name: string },
+    node: { id: string; name: string; clusterId?: string },
     schedulable: boolean,
     actorEmail: string | null
   ) {
     const verb = schedulable ? 'uncordon' : 'cordon';
+    const clusterId = node.clusterId ?? HOME_CLUSTER;
     let patched: k8s.V1Node;
     try {
-      patched = await this.k8s.patchNode(node.name, { spec: { unschedulable: !schedulable } });
+      patched = await this.patchClusterNode(clusterId, node.name, {
+        spec: { unschedulable: !schedulable }
+      });
     } catch (error) {
       if (error instanceof HttpException) throw error;
       throw new HttpException(
@@ -276,7 +372,7 @@ export class NodesService {
         k8sHttpException(error)?.getStatus() ?? HttpStatus.BAD_GATEWAY
       );
     }
-    await this.upsertNodeRow(mapNodeToRow(patched));
+    await this.upsertNodeRow(mapNodeToRow(patched), new Date(), clusterId);
     void this.audit.log({
       action: schedulable ? 'node.uncordoned' : 'node.cordoned',
       actorEmail,
@@ -329,7 +425,15 @@ export class NodesService {
 
   // Org-wide usage summary across the cluster.
   async getUsageSummary() {
-    const usage = await this.k8s.getClusterPodUsage();
+    const usage = (
+      await Promise.all(
+        this.registry
+          .usableIds()
+          .map(async (clusterId) =>
+            (await this.podUsage(clusterId)).map((p) => ({ ...p, clusterId }))
+          )
+      )
+    ).flat();
     const namespaces = Array.from(new Set(usage.map((p) => p.namespace)));
     const nsToOrg = await this.namespaceOrgMap(namespaces);
 
@@ -340,7 +444,10 @@ export class NodesService {
         cpuMilli: number;
         memBytes: number;
         pods: number;
-        byNode: Map<string, { cpuMilli: number; memBytes: number; pods: number }>;
+        byNode: Map<
+          string,
+          { clusterId: string; nodeName: string; cpuMilli: number; memBytes: number; pods: number }
+        >;
       }
     >();
     for (const p of usage) {
@@ -355,11 +462,18 @@ export class NodesService {
       bucket.memBytes += p.memoryRequestBytes;
       bucket.pods += 1;
       if (p.nodeName) {
-        const cur = bucket.byNode.get(p.nodeName) || { cpuMilli: 0, memBytes: 0, pods: 0 };
+        const key = `${p.clusterId}/${p.nodeName}`;
+        const cur = bucket.byNode.get(key) || {
+          clusterId: p.clusterId,
+          nodeName: p.nodeName,
+          cpuMilli: 0,
+          memBytes: 0,
+          pods: 0
+        };
         cur.cpuMilli += p.cpuRequestMilli;
         cur.memBytes += p.memoryRequestBytes;
         cur.pods += 1;
-        bucket.byNode.set(p.nodeName, cur);
+        bucket.byNode.set(key, cur);
       }
     }
 
@@ -368,14 +482,17 @@ export class NodesService {
       cpuMilli: b.cpuMilli,
       memoryBytes: b.memBytes,
       pods: b.pods,
-      byNode: Array.from(b.byNode.entries()).map(([name, u]) => ({ nodeName: name, ...u }))
+      byNode: Array.from(b.byNode.values())
     }));
   }
 
   // Enforcement helper used by projects/k8s deploy path.
   // Returns { allowedNodes: string[] | null, deniedNodes: string[] }.
   // allowedNodes === null means no restriction.
-  async getPlacementForOrg(organizationId: string): Promise<{
+  async getPlacementForOrg(
+    organizationId: string,
+    scope?: PlacementScope | null
+  ): Promise<{
     allowedNodes: string[] | null;
     deniedNodes: string[];
     quotas: {
@@ -385,8 +502,9 @@ export class NodesService {
       maxServices: number | null;
     }[];
   }> {
+    const clusterId = await this.clusterForScope({ organizationId, ...(scope ?? {}) });
     const assignments = await this.prisma.orgNodeAssignment.findMany({
-      where: { organizationId },
+      where: { organizationId, ...(clusterId ? { node: { clusterId } } : {}) },
       include: { node: true }
     });
     const allows = assignments.filter((a) => a.mode === 'allow');
@@ -405,10 +523,22 @@ export class NodesService {
 
   // Resolve an assigned node pool into the placement primitives buildPlacement
   // consumes. Null pool id (or a deleted pool) yields null → no pool placement.
-  async resolvePool(nodePoolId: string | null | undefined): Promise<PoolPlacement | null> {
+  async resolvePool(
+    nodePoolId: string | null | undefined,
+    scope?: PlacementScope | null
+  ): Promise<PoolPlacement | null> {
     if (!nodePoolId) return null;
     const pool = await this.prisma.nodePool.findUnique({ where: { id: nodePoolId } });
     if (!pool) return null;
+    if (pool.clusterId) {
+      const clusterId = await this.clusterForScope(scope);
+      if (!poolAppliesToCluster(pool.clusterId, clusterId)) {
+        this.logger.warn(
+          `node pool ${pool.slug} is bound to cluster ${pool.clusterId} but the workload runs on ${clusterId ?? 'an unknown cluster'}; placing it without the pool`
+        );
+        return null;
+      }
+    }
     return {
       nodeSelector: (pool.nodeSelector as unknown as PoolPlacement['nodeSelector']) ?? [],
       tolerations: (pool.tolerations as unknown as PoolPlacement['tolerations']) ?? [],
@@ -437,7 +567,7 @@ export class NodesService {
       }
       return { key: t.key, ...(t.value ? { value: t.value } : {}), effect: t.effect };
     });
-    await this.k8s.patchNode(node.name, { spec: { taints: clean } });
+    await this.patchClusterNode(node.clusterId, node.name, { spec: { taints: clean } });
     void this.audit.log({
       action: 'node.taints.updated',
       actorEmail,
@@ -458,20 +588,25 @@ export class NodesService {
     if (!node) throw new NotFoundException('Node not found');
     if (!labels || typeof labels !== 'object')
       throw new BadRequestException('labels must be an object');
-    await this.k8s.patchNode(node.name, { metadata: { labels } });
+    await this.patchClusterNode(node.clusterId, node.name, { metadata: { labels } });
     return { success: true };
   }
 
   // Authorization gate for assigning a node pool / raw override to a workload.
   // Superadmins may set anything; tenants may only pick a userSelectable pool,
   // and only when the instance opted into userspace scheduling.
-  async assertPoolAssignable(input: {
-    nodePoolId?: string | null;
-    placementOverride?: unknown;
-    userId: string;
-  }) {
+  async assertPoolAssignable(
+    input: {
+      nodePoolId?: string | null;
+      placementOverride?: unknown;
+      userId: string;
+    } & PlacementScope
+  ) {
     const { nodePoolId, placementOverride, userId } = input;
-    if (await this.authz.isUnrestrictedSuperAdmin(userId)) return;
+    if (await this.authz.isUnrestrictedSuperAdmin(userId)) {
+      await this.assertPoolOnCluster(nodePoolId, input);
+      return;
+    }
     if (placementOverride != null) {
       throw new ForbiddenException('placementOverride can only be set by superadmins');
     }
@@ -487,5 +622,22 @@ export class NodesService {
     if (!pool.userSelectable) {
       throw new ForbiddenException("That node pool isn't available for selection");
     }
+    await this.assertPoolOnCluster(nodePoolId, input);
+  }
+
+  private async assertPoolOnCluster(nodePoolId: string | null | undefined, scope: PlacementScope) {
+    if (!nodePoolId) return;
+    const pool = await this.prisma.nodePool.findUnique({
+      where: { id: nodePoolId },
+      select: { clusterId: true }
+    });
+    if (!pool?.clusterId) return;
+    const clusterId = await this.clusterForScope(scope);
+    if (poolAppliesToCluster(pool.clusterId, clusterId)) return;
+    throw new BadRequestException(
+      clusterId
+        ? `That node pool only applies on cluster ${this.registry.name(pool.clusterId)}, and this workload runs on ${this.registry.name(clusterId)}`
+        : `That node pool only applies on cluster ${this.registry.name(pool.clusterId)}`
+    );
   }
 }

@@ -3,6 +3,7 @@ import { resolveBuildPosture } from '../docker/build-posture';
 import { registryPolicyMode } from '../kubernetes/registry-image-policy';
 import { nodePortExposureEnabled } from '../quotas/instance-limits';
 import { check, type DoctorCheck, type Fact } from './doctor.types';
+import { isolationGaps, type IsolationFacts } from './isolation-prereqs';
 
 export interface DaemonSetFact {
   name: string;
@@ -77,6 +78,8 @@ export interface DoctorInputs {
   metrics: Fact<ProbeFact>;
   logs: Fact<ProbeFact>;
   selftest: SelfTestFact | null;
+  member?: boolean;
+  isolation?: Fact<IsolationFacts> | null;
 }
 
 export const DENY_POLICY_NAME = 'default-deny-all';
@@ -852,6 +855,25 @@ export function logsCheck(inputs: DoctorInputs): DoctorCheck {
   );
 }
 
+export function isolationPrereqsCheck(inputs: DoctorInputs): DoctorCheck {
+  const id = 'isolation-prereqs';
+  const title = 'Tenant isolation prerequisites on this cluster';
+  const fix =
+    'Install the orchard-member chart on this cluster with admission policies, the NetworkPolicy enforcer and the tenant sandbox enabled. Orchard does not place tenants on a cluster until this passes.';
+  if (!inputs.isolation) return check(id, title, 'unknown', 'Not evaluated.', fix);
+  if (!inputs.isolation.ok) return unreadable(id, title, inputs.isolation.error, fix);
+  const gaps = isolationGaps(inputs.isolation.value);
+  if (gaps.length > 0) {
+    return check(id, title, 'fail', `Missing: ${gaps.join('; ')}.`, fix);
+  }
+  return check(
+    id,
+    title,
+    'pass',
+    'Admission policies and bindings, a NetworkPolicy enforcer, the tenant secrets ClusterRole and the tenant RuntimeClass are present.'
+  );
+}
+
 const EVALUATORS: [string, (inputs: DoctorInputs) => DoctorCheck][] = [
   ['cni-enforcement', cniCheck],
   ['default-deny-coverage', defaultDenyCheck],
@@ -877,8 +899,27 @@ const EVALUATORS: [string, (inputs: DoctorInputs) => DoctorCheck][] = [
 
 export const CHECK_IDS = EVALUATORS.map(([id]) => id);
 
+const MEMBER_CHECKS = new Set([
+  'cni-enforcement',
+  'default-deny-coverage',
+  'tenant-runtime-class',
+  'pod-security-labels',
+  'admission-policies',
+  'registry-image-policy',
+  'namespace-quotas',
+  'cert-issuer'
+]);
+
+const MEMBER_EVALUATORS: [string, (inputs: DoctorInputs) => DoctorCheck][] = [
+  ...EVALUATORS.filter(([id]) => MEMBER_CHECKS.has(id)),
+  ['isolation-prereqs', isolationPrereqsCheck]
+];
+
+export const MEMBER_CHECK_IDS = MEMBER_EVALUATORS.map(([id]) => id);
+
 export function evaluateAll(inputs: DoctorInputs): DoctorCheck[] {
-  return EVALUATORS.map(([id, run]) => {
+  const evaluators = inputs.member ? MEMBER_EVALUATORS : EVALUATORS;
+  return evaluators.map(([id, run]) => {
     try {
       return run(inputs);
     } catch (error) {

@@ -1,4 +1,4 @@
-import { Controller, Get, NotFoundException, Param, Post, Req } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param, Post, Query, Req } from '@nestjs/common';
 import { SuperAdmin } from '../auth/decorators';
 import { DoctorService } from './doctor.service';
 import { SelfTestService } from './selftest.service';
@@ -12,8 +12,8 @@ export class DoctorController {
   ) {}
 
   @Get()
-  async report(@Req() req: any) {
-    return this.doctor.report(req);
+  async report(@Req() req: any, @Query('cluster') cluster?: string) {
+    return this.doctor.report(req, cluster);
   }
 
   @Post('selftest')

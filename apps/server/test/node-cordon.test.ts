@@ -4,7 +4,13 @@ import { HttpException } from '@nestjs/common';
 import { NodesService } from '../src/nodes/nodes.service';
 
 function harness(opts: { patchError?: unknown } = {}) {
-  const row = { id: 'n1', name: 'node-a', schedulable: true, taints: [] as unknown[] };
+  const row = {
+    id: 'n1',
+    clusterId: 'home',
+    name: 'node-a',
+    schedulable: true,
+    taints: [] as unknown[]
+  };
   const patches: { name: string; patch: any }[] = [];
   const updates: any[] = [];
   const audits: string[] = [];
@@ -39,7 +45,15 @@ function harness(opts: { patchError?: unknown } = {}) {
       audits.push(e.action);
     }
   };
-  const service = new NodesService(prisma as any, k8s as any, {} as any, {} as any, audit as any);
+  const registry = { clusterOf: async () => 'home', kc: () => null };
+  const service = new NodesService(
+    prisma as any,
+    k8s as any,
+    {} as any,
+    {} as any,
+    audit as any,
+    registry as any
+  );
   return { service, row, patches, updates, audits };
 }
 

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import 'reflect-metadata';
 import { DoctorService, httpProbe, requestFact } from '../src/doctor/doctor.service';
 import { DoctorController } from '../src/doctor/doctor.controller';
-import { CHECK_IDS, EXPECTED_POLICIES } from '../src/doctor/doctor.checks';
+import { CHECK_IDS, EXPECTED_POLICIES, MEMBER_CHECK_IDS } from '../src/doctor/doctor.checks';
+import { checkIsolationPrereqs } from '../src/doctor/isolation-prereqs';
 import type { ClusterReader } from '../src/doctor/cluster-reader';
 import { REQUIRES_SUPERADMIN_KEY } from '../src/auth/decorators';
 
@@ -24,15 +25,27 @@ function reader(overrides: Partial<ClusterReader> = {}): ClusterReader {
     }),
     priorityClassExists: async () => true,
     clusterIssuer: async () => ({ exists: true, ready: true }),
+    clusterRoleExists: async () => true,
     ...overrides
   };
 }
 
-function service(r: ClusterReader | null, fetcher?: typeof fetch) {
+function service(
+  r: ClusterReader | null,
+  fetcher?: typeof fetch,
+  members: Record<string, ClusterReader | null> = {}
+) {
   const selftest: any = { latestFinished: () => null };
   const settings: any = { isCustomDomainVerificationRequired: async () => true };
-  const svc: any = new DoctorService({ kc: null } as any, settings, selftest);
-  svc.reader = () => r;
+  const registry: any = {
+    has: (id: string) => id === 'home' || id in members,
+    name: (id: string) => id,
+    status: (id: string) => (members[id] ? 'ready' : 'unreachable'),
+    setting: () => undefined
+  };
+  const svc: any = new DoctorService({ kc: null } as any, settings, selftest, registry);
+  svc.registry = registry;
+  svc.reader = (clusterId = 'home') => (clusterId === 'home' ? r : members[clusterId]);
   if (fetcher) svc.fetcher = fetcher;
   return svc as DoctorService;
 }
@@ -175,4 +188,110 @@ test('request facts carry the socket peer and the resolved client address', () =
 
 test('the doctor routes are superadmin only', () => {
   assert.equal(Reflect.getMetadata(REQUIRES_SUPERADMIN_KEY, DoctorController), true);
+});
+
+test('a member cluster report runs only cluster checks against that cluster', async () => {
+  const homeCalls: string[] = [];
+  const home = reader({
+    apiGroups: async () => {
+      homeCalls.push('apiGroups');
+      return ['cilium.io'];
+    }
+  });
+  let fetched = 0;
+  const countingFetch = (async () => {
+    fetched += 1;
+    return new Response('ok', { status: 200 });
+  }) as unknown as typeof fetch;
+  const svc: any = service(home, countingFetch, { fra: reader() });
+  svc.selftest = {
+    latestFinished: () => ({
+      id: 'st-home',
+      finishedAt: null,
+      summary: { pass: 0, warn: 0, fail: 0, unknown: 0 },
+      checks: []
+    })
+  };
+  const report = await svc.report(null, 'fra');
+  assert.equal(report.clusterId, 'fra');
+  assert.deepEqual(
+    report.checks.map((c: any) => c.id),
+    MEMBER_CHECK_IDS
+  );
+  for (const id of ['builder-posture', 'metrics-stack', 'logging-stack', 'backup-proxy-buckets']) {
+    assert.equal(
+      report.checks.some((c: any) => c.id === id),
+      false,
+      id
+    );
+  }
+  assert.equal(report.selftest, null);
+  assert.deepEqual(homeCalls, []);
+  assert.equal(fetched, 0);
+  const prereqs = report.checks.find((c: any) => c.id === 'isolation-prereqs');
+  assert.equal(prereqs.status, 'pass');
+});
+
+test('an unreachable member cluster reports unknown, never home results', async () => {
+  const svc = service(reader(), okFetch, { fra: null });
+  const report = await svc.report(null, 'fra');
+  for (const c of report.checks) assert.notEqual(c.status, 'pass', c.id);
+  for (const id of [
+    'cni-enforcement',
+    'default-deny-coverage',
+    'admission-policies',
+    'isolation-prereqs'
+  ]) {
+    assert.equal(report.checks.find((c) => c.id === id)?.status, 'unknown', id);
+  }
+  assert.match(report.checks[0].evidence, /fra is not connected/);
+});
+
+test('an unknown cluster id is a 404', async () => {
+  const svc = service(reader(), okFetch);
+  await assert.rejects(svc.report(null, 'nope'), /No such cluster/);
+});
+
+test('isolation prerequisites name every missing piece', async () => {
+  const bare = reader({
+    apiGroups: async () => [],
+    daemonSets: async () => [
+      { name: 'kube-flannel-ds', namespace: 'kube-system', desired: 1, ready: 1 }
+    ],
+    admission: async () => ({ policies: [], bindings: [] }),
+    clusterRoleExists: async () => false,
+    runtimeClassExists: async () => false
+  });
+  const result = await checkIsolationPrereqs(bare, {
+    tenantSecretsRole: 'orchard-tenant-secrets',
+    runtimeClass: 'gvisor'
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.missing.length, 4);
+  assert.match(result.missing.join('|'), /admission policies/);
+  assert.match(result.missing.join('|'), /NetworkPolicy enforcer/);
+  assert.match(result.missing.join('|'), /orchard-tenant-secrets ClusterRole/);
+  assert.match(result.missing.join('|'), /gvisor RuntimeClass/);
+  const ok = await checkIsolationPrereqs(reader(), { runtimeClass: null });
+  assert.deepEqual(ok, { ok: true, missing: [] });
+});
+
+test('a member cluster is checked against its own tenant runtime class', async () => {
+  const asked: string[] = [];
+  const svc: any = service(reader(), okFetch, {
+    fra: reader({
+      runtimeClassExists: async (name) => {
+        asked.push(name);
+        return false;
+      }
+    })
+  });
+  svc.registry.setting = (id: string, key: string) =>
+    id === 'fra' && key === 'tenantRuntimeClass' ? 'kata-fra' : undefined;
+  const report = await svc.report(null, 'fra');
+  assert.ok(asked.length > 0);
+  assert.ok(asked.every((n) => n === 'kata-fra'));
+  const runtime = report.checks.find((c: any) => c.id === 'tenant-runtime-class');
+  assert.equal(runtime.status, 'fail');
+  assert.match(runtime.evidence, /kata-fra/);
 });

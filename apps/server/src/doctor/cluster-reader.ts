@@ -25,6 +25,7 @@ export interface ClusterReader {
   admission(): Promise<AdmissionFacts>;
   priorityClassExists(name: string): Promise<boolean>;
   clusterIssuer(name: string): Promise<IssuerFact>;
+  clusterRoleExists(name: string): Promise<boolean>;
 }
 
 const ADMISSION_GROUP = 'admissionregistration.k8s.io';
@@ -145,6 +146,16 @@ export class KubeClusterReader implements ClusterReader {
   async priorityClassExists(name: string): Promise<boolean> {
     try {
       await this.kc.makeApiClient(k8s.SchedulingV1Api).readPriorityClass(name);
+      return true;
+    } catch (error) {
+      if (isNotFound(error)) return false;
+      throw error;
+    }
+  }
+
+  async clusterRoleExists(name: string): Promise<boolean> {
+    try {
+      await this.kc.makeApiClient(k8s.RbacAuthorizationV1Api).readClusterRole(name);
       return true;
     } catch (error) {
       if (isNotFound(error)) return false;

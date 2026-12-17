@@ -1,8 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { createHash } from 'crypto';
 import { truncateKeepingSuffix } from '../projects/projects.utils';
-import { loadKubeConfigFromPathOrBase64 } from '../kubernetes/kubeconfig';
+import { KubernetesService } from '../kubernetes/kubernetes.service';
 import { BUILDER_NAMESPACE } from './builder-namespace';
 import { buildArchNodeSelector } from './build-platform';
 import {
@@ -58,7 +58,7 @@ export class BuildKitPoolService {
 
   private readonly sidecarPushEnabled = effectiveSidecarPush(this.posture);
 
-  constructor() {
+  constructor(@Optional() private readonly kubernetes?: KubernetesService) {
     this.namespace = BUILDER_NAMESPACE;
     this.localCachePvc = process.env.BUILDKIT_LOCAL_CACHE_PVC;
     this.dedicatedNodeEnabled = process.env.BUILDER_DEDICATED_NODE === 'true';
@@ -69,31 +69,8 @@ export class BuildKitPoolService {
   }
 
   private initKubeConfig() {
-    try {
-      this.kc = new k8s.KubeConfig();
-      if (process.env.KUBECONFIG_BASE64) {
-        let v = process.env.KUBECONFIG_BASE64.trim();
-        while ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-          v = v.slice(1, -1).trim();
-        }
-        this.kc.loadFromString(Buffer.from(v, 'base64').toString('utf-8'));
-      } else if (process.env.KUBECONFIG_PATH) {
-        let p = process.env.KUBECONFIG_PATH.trim();
-        while ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) {
-          p = p.slice(1, -1).trim();
-        }
-        // KUBECONFIG_PATH also accepts the kubeconfig itself, base64 encoded,
-        // see KubernetesService. Loading it as a path gives ENAMETOOLONG and
-        // silently drops daemon mode back to daemonless on every build.
-        loadKubeConfigFromPathOrBase64(this.kc, p);
-      } else {
-        this.kc.loadFromDefault();
-      }
-      console.log('[BuildKitPool] kubeconfig loaded');
-    } catch (err) {
-      console.error('[BuildKitPool] kubeconfig failed:', err.message);
-      this.kc = null;
-    }
+    this.kc = this.kubernetes?.kc ?? null;
+    if (!this.kc) console.error('[BuildKitPool] home kubeconfig is not available');
   }
 
   private labelSelector(tenantKey: string): string {

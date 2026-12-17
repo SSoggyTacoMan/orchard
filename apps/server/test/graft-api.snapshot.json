@@ -124,6 +124,23 @@
       },
       "properties": ["kc", "kubernetes"]
     },
+    "kube@2": {
+      "status": "stable",
+      "capability": "kube.read",
+      "methods": {
+        "clusterIds": 0,
+        "clusterKc": 1,
+        "clusterOf": 1,
+        "connectedClusterIds": 0,
+        "databaseTlsHostname": 2,
+        "isLeader": 0,
+        "kcFor": 1,
+        "onLeaderAcquired": 1,
+        "registerEngineShard": 1,
+        "registerMirrorShard": 1
+      },
+      "properties": ["homeClusterId", "kc"]
+    },
     "metrics@1": {
       "status": "stable",
       "capability": "metrics",

@@ -15,7 +15,7 @@ export const Doors = {
   events: door('events', 1),
   db: door('db', 1),
   http: door('http', 1),
-  kube: door('kube', 1),
+  kube: door('kube', 2),
   apply: door('apply', 1),
   exec: door('exec', 1),
   projects: door('projects', 2),
@@ -306,13 +306,22 @@ export type MirrorListPage = EngineListPage;
 export type MirrorResource = EngineResource;
 export type MirrorShard = EngineShard;
 
-export interface KubeDoor {
+export interface KubeDoorV1 {
   readonly kc: KubeConfigLike | null;
   isLeader(): boolean;
   onLeaderAcquired(listener: () => void): void;
   registerEngineShard(build: () => Promise<EngineShard | null>): void;
   registerMirrorShard(build: () => Promise<EngineShard | null>): void;
   databaseTlsHostname(namespace: string, clusterName: string): string | null;
+}
+
+export interface KubeDoor extends KubeDoorV1 {
+  readonly homeClusterId: string;
+  clusterIds(): string[];
+  connectedClusterIds(): string[];
+  clusterKc(clusterId: string): KubeConfigLike | null;
+  clusterOf(namespace: string): Promise<string>;
+  kcFor(namespace: string): Promise<KubeConfigLike | null>;
 }
 
 export interface ApplyItem {

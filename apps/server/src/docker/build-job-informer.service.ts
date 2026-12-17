@@ -1,4 +1,5 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
+import { KubernetesService } from '../kubernetes/kubernetes.service';
 import * as k8s from '@kubernetes/client-node';
 import { BUILDER_NAMESPACE } from './builder-namespace';
 
@@ -86,18 +87,12 @@ export class BuildJobInformerService implements OnModuleInit, OnModuleDestroy {
 
   private kc: k8s.KubeConfig | null = null;
 
+  constructor(@Optional() private readonly kubernetes?: KubernetesService) {}
+
   async onModuleInit() {
-    if (!process.env.KUBERNETES_SERVICE_HOST && !process.env.KUBECONFIG) {
-      this.logger.log('No cluster config; build job informer disabled');
-      return;
-    }
-    try {
-      const kc = new k8s.KubeConfig();
-      if (process.env.KUBERNETES_SERVICE_HOST) kc.loadFromCluster();
-      else kc.loadFromDefault();
-      this.kc = kc;
-    } catch (err) {
-      this.logger.warn(`Could not load kubeconfig: ${(err as Error)?.message ?? err}`);
+    this.kc = this.kubernetes?.kc ?? null;
+    if (!this.kc) {
+      this.logger.log('No home kubeconfig; build job informer disabled');
       return;
     }
 

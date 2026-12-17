@@ -11,7 +11,7 @@ import { ExecDoorV1 } from './exec.door';
 import { FlagsDoorV1 } from './flags.door';
 import { GitHubDoorV1 } from './github.door';
 import { HttpDoorV1 } from './http.door';
-import { KubeDoorV1 } from './kube.door';
+import { KubeDoorV1, KubeDoorV2 } from './kube.door';
 import { MetricsDoorV1 } from './metrics.door';
 import { NotificationsDoorV1 } from './notifications.door';
 import { ProjectsDoorV1, ProjectsDoorV2 } from './projects.door';
@@ -35,6 +35,7 @@ export const DOOR_CLASSES: DoorClass[] = [
   DbDoorV1,
   HttpDoorV1,
   KubeDoorV1,
+  KubeDoorV2,
   ApplyDoorV1,
   ExecDoorV1,
   ProjectsDoorV1,

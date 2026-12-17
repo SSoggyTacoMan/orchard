@@ -4,7 +4,7 @@ import * as k8s from '@kubernetes/client-node';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { BuildKitPoolService } from './buildkit-pool.service';
-import { loadKubeConfigFromPathOrBase64 } from '../kubernetes/kubeconfig';
+import { KubernetesService } from '../kubernetes/kubernetes.service';
 import { OrgEventsService } from '../events/org-events.service';
 import {
   startPhaseSpan,
@@ -440,7 +440,8 @@ export class ImageBuilderService {
     @Optional() private readonly jobInformer?: BuildJobInformerService,
     @Optional() private readonly firecracker?: FirecrackerClient,
     @Optional() private readonly registryCredentials?: RegistryCredentialsService,
-    @Optional() private readonly buildCache?: BuildCacheService
+    @Optional() private readonly buildCache?: BuildCacheService,
+    @Optional() private readonly kubernetes?: KubernetesService
   ) {
     this.initKubeConfig();
     logBuildPosture(this.builderPosture, this.builderRuntimeClass);
@@ -468,28 +469,8 @@ export class ImageBuilderService {
   }
 
   private initKubeConfig() {
-    try {
-      this.kc = new k8s.KubeConfig();
-      if (process.env.KUBECONFIG_BASE64) {
-        let base64Value = process.env.KUBECONFIG_BASE64.trim();
-        while (
-          (base64Value.startsWith('"') && base64Value.endsWith('"')) ||
-          (base64Value.startsWith("'") && base64Value.endsWith("'"))
-        ) {
-          base64Value = base64Value.slice(1, -1).trim();
-        }
-        const decoded = Buffer.from(base64Value, 'base64').toString('utf-8');
-        this.kc.loadFromString(decoded);
-      } else if (process.env.KUBECONFIG_PATH) {
-        loadKubeConfigFromPathOrBase64(this.kc, process.env.KUBECONFIG_PATH);
-      } else {
-        this.kc.loadFromDefault();
-      }
-      console.log('[ImageBuilder] Successfully loaded kubeconfig');
-    } catch (error) {
-      console.error('[ImageBuilder] Error loading kubeconfig:', error.message);
-      this.kc = null;
-    }
+    this.kc = this.kubernetes?.kc ?? null;
+    if (!this.kc) console.error('[ImageBuilder] home kubeconfig is not available');
   }
 
   private ensureKubeConfig() {
