@@ -532,3 +532,33 @@ test('tenants never see raw Vercel errors', () => {
   );
   assert.ok(!generic.includes('hackclub') && !generic.includes('orchard-edge'));
 });
+
+test('malicious tenant: a faked orchard-edge answer never beats the Cloudflare record', async () => {
+  const faked = probeStub({
+    'proxied.hackclub.test': { reached: true, status: 200, cloudflare: true, via: 'direct' }
+  });
+  const coolify = await detectFacts(
+    'proxied.hackclub.test',
+    await ctx({
+      kind: 'zone',
+      probe: faked,
+      zoneRecord: async () => ({ type: 'A', content: '198.51.100.7', proxied: true })
+    })
+  );
+  assert.deepEqual([coolify.origin, coolify.definitive], ['other', true]);
+
+  const unreadable = await detectFacts(
+    'proxied.hackclub.test',
+    await ctx({
+      kind: 'zone',
+      probe: faked,
+      zoneRecord: async () => {
+        throw new Error('cloudflare down');
+      }
+    })
+  );
+  assert.deepEqual([unreadable.origin, unreadable.definitive], ['unknown', false]);
+
+  const outside = await detectFacts('saas.example.com', await ctx({ probe: faked }));
+  assert.equal(outside.origin, 'orchard');
+});

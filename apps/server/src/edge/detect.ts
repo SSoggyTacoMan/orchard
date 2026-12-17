@@ -296,19 +296,22 @@ export async function detectFacts(host: string, ctx: FactsContext): Promise<Dete
 
   let origin: EdgeOrigin = 'unknown';
   let lookupFailed = answers.failed && answers.addresses.length === 0;
-  if (path === 'direct') origin = 'orchard';
-  else if (seenVercel) origin = 'vercel';
-  else if (probe?.reached) origin = 'orchard';
-  else if (chainHitsOrigin(chain, ctx.originNames)) origin = 'orchard';
-  else if (path === 'cloudflare' && ctx.zoneRecord) {
+  let record: ZoneRecord | null = null;
+  if (path === 'cloudflare' && ctx.zoneRecord) {
     try {
-      const record = await ctx.zoneRecord(name);
-      origin = record ? await recordOrigin(record, ctx) : 'unknown';
-      if (record && origin === 'unknown') lookupFailed = true;
+      record = (await ctx.zoneRecord(name)) ?? null;
     } catch {
       lookupFailed = true;
     }
-  } else if (path === 'elsewhere') origin = 'other';
+  }
+  if (path === 'direct') origin = 'orchard';
+  else if (seenVercel) origin = 'vercel';
+  else if (record) {
+    origin = await recordOrigin(record, ctx);
+    if (origin === 'unknown') lookupFailed = true;
+  } else if (chainHitsOrigin(chain, ctx.originNames)) origin = 'orchard';
+  else if (!lookupFailed && probe?.reached) origin = 'orchard';
+  else if (path === 'elsewhere') origin = 'other';
 
   const definitive = path !== 'unknown' && !chainResult.failed && !lookupFailed;
   const error =
