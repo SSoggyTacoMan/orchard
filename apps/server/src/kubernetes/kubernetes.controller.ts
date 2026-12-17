@@ -20,6 +20,7 @@ import {
 import type { Response } from 'express';
 import { Readable } from 'node:stream';
 import { KubernetesService } from './kubernetes.service';
+import { ClusterRegistryService } from './cluster-registry.service';
 import { K8sCnpgService } from './k8s-cnpg.service';
 import { K8sWorkloadService } from './k8s-workload.service';
 import { K8sNetworkService } from './k8s-network.service';
@@ -112,7 +113,8 @@ export class KubernetesController {
     private readonly authz: AuthorizationService,
     private readonly prisma: PrismaService,
     private readonly podFiles: PodFilesService,
-    private readonly audit: AuditService
+    private readonly audit: AuditService,
+    private readonly clusters: ClusterRegistryService
   ) {}
 
   /**
@@ -193,8 +195,9 @@ export class KubernetesController {
     if (live === '1' || live === 'true') {
       return this.k8sWorkload.listPods(namespace);
     }
+    const clusterId = await this.clusters.clusterOf(namespace);
     const objects = await this.prisma.k8sObject.findMany({
-      where: { kind: 'Pod', namespace },
+      where: { clusterId, kind: 'Pod', namespace },
       select: { manifest: true }
     });
     const pods = objects.map((o) => {
@@ -234,8 +237,9 @@ export class KubernetesController {
     if (live === '1' || live === 'true') {
       return scrub(await this.k8sWorkload.getPod(podName, namespace));
     }
+    const clusterId = await this.clusters.clusterOf(namespace);
     const object = await this.prisma.k8sObject.findFirst({
-      where: { kind: 'Pod', namespace, name: podName },
+      where: { clusterId, kind: 'Pod', namespace, name: podName },
       select: { manifest: true }
     });
     if (!object) return scrub(await this.k8sWorkload.getPod(podName, namespace));
@@ -310,6 +314,7 @@ export class KubernetesController {
     if (!namespace) throw new BadRequestException('namespace is required');
     assertValidPodName(podName);
     const scope = await this.resolveNamespace(namespace, req, 'edit', 'exec in pod');
+    await this.clusters.kcFor(namespace);
     await assertPodExecable(
       async (ns, name) => (await this.k8sWorkload.getPod(name, ns)).metadata?.labels,
       namespace,
@@ -748,6 +753,7 @@ export class KubernetesController {
     const ns = (q.namespace ?? '').trim();
     if (!ns) throw new BadRequestException('namespace query parameter is required');
     const scope = await this.resolveNamespace(ns, req, 'edit', action);
+    await this.clusters.kcFor(ns);
     let pod: Awaited<ReturnType<K8sWorkloadService['getPod']>> | undefined;
     await assertPodExecable(
       async (n, name) => {

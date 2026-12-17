@@ -7,6 +7,7 @@ import {
   ENV_HASH_ANNOTATION,
   ENV_UPDATED_ANNOTATION
 } from '../src/kubernetes/env-patch';
+import { homeRegistry } from './support/home-registry';
 
 /**
  * Removing an env var in Orchard has to reach the pod spec. Patched with
@@ -153,6 +154,7 @@ function fakeCluster(deployment: k8s.V1Deployment) {
   };
 
   const service = new K8sWorkloadService({} as any, kubernetes as any);
+  (service as any).clusters = homeRegistry(kubernetes);
   return { service, state, calls };
 }
 
@@ -474,6 +476,7 @@ function syncFixture(options: { existingRecord: any; env: k8s.V1EnvVar[] }) {
   };
 
   const service = new K8sWorkloadService(prisma as any, kubernetes as any, {} as any);
+  (service as any).clusters = homeRegistry(kubernetes);
   return { service, calls };
 }
 

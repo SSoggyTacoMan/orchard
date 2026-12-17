@@ -82,6 +82,8 @@ export function rejectionCloseCode(status: number): number {
       return 4403;
     case 404:
       return 4404;
+    case 503:
+      return 4500;
     default:
       return 1011;
   }

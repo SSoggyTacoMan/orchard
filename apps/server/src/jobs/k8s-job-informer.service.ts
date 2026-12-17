@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/commo
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../prisma/prisma.service';
 import { KubernetesService } from '../kubernetes/kubernetes.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 import { LeaderElectionService } from '../events/leader-election.service';
 import {
   JobsOrchestratorService,
@@ -44,7 +45,8 @@ export class K8sJobInformerService implements OnModuleInit, OnModuleDestroy {
     private readonly kubernetes: KubernetesService,
     private readonly prisma: PrismaService,
     private readonly leader: LeaderElectionService,
-    private readonly orchestrator: JobsOrchestratorService
+    private readonly orchestrator: JobsOrchestratorService,
+    private readonly clusters: ClusterRegistryService
   ) {}
 
   async onModuleInit() {
@@ -128,10 +130,12 @@ export class K8sJobInformerService implements OnModuleInit, OnModuleDestroy {
     const uid = job.metadata?.uid;
     const jobId = job.metadata?.labels?.[LABEL_JOB_ID];
     const runId = job.metadata?.labels?.[LABEL_RUN_ID];
-    if (!uid || !jobId) return;
+    const namespace = job.metadata?.namespace;
+    if (!uid || !jobId || !namespace) return;
+    if ((await this.clusters.clusterOf(namespace)) !== HOME_CLUSTER) return;
 
     if (type === 'delete') {
-      await this.onK8sJobDeleted(uid);
+      await this.onK8sJobDeleted(uid, namespace);
       return;
     }
 
@@ -183,6 +187,7 @@ export class K8sJobInformerService implements OnModuleInit, OnModuleDestroy {
       }
     });
     if (step) {
+      if (step.run.job.project.namespace !== job.metadata?.namespace) return null;
       return {
         runId: step.runId,
         stepOrder: step.stepOrder,
@@ -211,7 +216,7 @@ export class K8sJobInformerService implements OnModuleInit, OnModuleDestroy {
         }
       }
     });
-    if (!run) return null;
+    if (!run || run.job.project.namespace !== job.metadata?.namespace) return null;
     await this.prisma.jobRunStep
       .updateMany({
         where: { runId: run.id, stepOrder, k8sJobUid: null },
@@ -230,7 +235,7 @@ export class K8sJobInformerService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private async onK8sJobDeleted(uid: string): Promise<void> {
+  private async onK8sJobDeleted(uid: string, namespace: string): Promise<void> {
     const step = await this.prisma.jobRunStep.findUnique({
       where: { k8sJobUid: uid },
       select: {
@@ -250,7 +255,7 @@ export class K8sJobInformerService implements OnModuleInit, OnModuleDestroy {
         }
       }
     });
-    if (!step) return;
+    if (!step || step.run.job.project.namespace !== namespace) return;
     if (!['pending', 'running'].includes(step.status)) return;
     if (!['pending', 'running'].includes(step.run.status)) return;
 

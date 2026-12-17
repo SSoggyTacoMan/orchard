@@ -11,7 +11,7 @@ import { UsersService } from '../../users/users.service';
 import type { DeploymentsService } from '../../projects/deployments.service';
 import type { EnvironmentsService } from '../../projects/environments.service';
 import type { IngressService } from '../../projects/ingress.service';
-import type { KubernetesService } from '../../kubernetes/kubernetes.service';
+import type { ClusterRegistryService } from '../../kubernetes/cluster-registry.service';
 import type { K8sWorkloadService } from '../../kubernetes/k8s-workload.service';
 import type { PtyHandle } from '../../kubernetes/pty';
 import type { GraftRecord } from '../graft-registry';
@@ -544,8 +544,9 @@ async function ownPod(
   access?: Access
 ): Promise<{ namespace: string }> {
   const { namespace } = await own(door, deploymentId, access);
+  const clusterId = await (await clusterRegistry(door)).clusterOf(namespace);
   const pod = await state(door).prisma.k8sObject.findFirst({
-    where: { kind: 'Pod', deploymentId, namespace, name: podName },
+    where: { clusterId, kind: 'Pod', deploymentId, namespace, name: podName },
     select: { name: true }
   });
   if (!pod) throw new Error(`pod ${podName} does not belong to deployment ${deploymentId}`);
@@ -697,7 +698,7 @@ async function attach(
   podName: string,
   opts: PodAttachOptions
 ): Promise<PtyHandle> {
-  const kc = await kubeConfig(door);
+  const kc = await kubeConfig(door, namespace);
   const container = opts.container || (await firstContainer(kc, namespace, podName));
   const tty = opts.tty ?? true;
   const stdin = new PassThrough();
@@ -740,11 +741,14 @@ async function attach(
   };
 }
 
-async function kubeConfig(door: object): Promise<k8s.KubeConfig> {
-  const { KubernetesService } = await import('../../kubernetes/kubernetes.service.js');
-  const kube: KubernetesService = state(door).moduleRef.get(KubernetesService, { strict: false });
-  kube.ensureKubeConfig();
-  return kube.kc!;
+async function clusterRegistry(door: object): Promise<ClusterRegistryService> {
+  const { ClusterRegistryService: Registry } =
+    await import('../../kubernetes/cluster-registry.service.js');
+  return state(door).moduleRef.get(Registry, { strict: false });
+}
+
+async function kubeConfig(door: object, namespace: string): Promise<k8s.KubeConfig> {
+  return (await clusterRegistry(door)).kcFor(namespace);
 }
 
 async function firstContainer(kc: k8s.KubeConfig, namespace: string, pod: string) {
@@ -761,7 +765,7 @@ async function runExec(
   cmd: string[],
   opts: PodExecOptions
 ): Promise<PodExecResult> {
-  const kc = await kubeConfig(door);
+  const kc = await kubeConfig(door, namespace);
   const container = opts.container || (await firstContainer(kc, namespace, pod));
   const requested = Number(opts.timeoutMs);
   const timeoutMs = Number.isFinite(requested)

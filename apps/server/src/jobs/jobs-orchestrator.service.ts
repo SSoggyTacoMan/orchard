@@ -3,11 +3,8 @@ import * as k8s from '@kubernetes/client-node';
 import { createHash } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { SecretCryptoService } from '../crypto/secret-crypto.service';
-import {
-  KubernetesService,
-  buildPlacement,
-  ResolvedPlacement
-} from '../kubernetes/kubernetes.service';
+import { buildPlacement, ResolvedPlacement } from '../kubernetes/kubernetes.service';
+import { ClusterRegistryService, HOME_CLUSTER } from '../kubernetes/cluster-registry.service';
 import {
   hardenedSecurityContext,
   tenantPodAnnotations,
@@ -96,7 +93,7 @@ export class JobsOrchestratorService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly kubernetes: KubernetesService,
+    private readonly clusters: ClusterRegistryService,
     private readonly quotas: QuotasService,
     private readonly notifications: NotificationsService,
     private readonly nodes: NodesService,
@@ -123,18 +120,12 @@ export class JobsOrchestratorService {
     });
   }
 
-  private get kc(): k8s.KubeConfig | null {
-    return this.kubernetes.kc;
+  private async batchApi(namespace: string) {
+    return (await this.clusters.kcFor(namespace)).makeApiClient(k8s.BatchV1Api);
   }
 
-  private batchApi() {
-    this.kubernetes.ensureKubeConfig();
-    return this.kc!.makeApiClient(k8s.BatchV1Api);
-  }
-
-  private coreApi() {
-    this.kubernetes.ensureKubeConfig();
-    return this.kc!.makeApiClient(k8s.CoreV1Api);
+  private async coreApi(namespace: string) {
+    return (await this.clusters.kcFor(namespace)).makeApiClient(k8s.CoreV1Api);
   }
 
   async resolveSteps(jobId: string): Promise<ResolvedStep[]> {
@@ -428,7 +419,7 @@ export class JobsOrchestratorService {
 
     const namespace = job.project.namespace;
     const name = cronJobNameFor(job.id);
-    const batch = this.batchApi();
+    const batch = await this.batchApi(namespace);
     const ctx: RunContext = {
       jobId: job.id,
       projectId: job.project.id,
@@ -557,7 +548,7 @@ export class JobsOrchestratorService {
     resolved: ResolvedStep[],
     labels: Record<string, string>
   ) {
-    const core = this.coreApi();
+    const core = await this.coreApi(ctx.namespace);
     const name = jobScriptsConfigMapName(ctx.jobId);
     const desired = this.buildScriptsConfigMap(name, ctx.namespace, resolved, labels);
     if (!desired) {
@@ -582,7 +573,7 @@ export class JobsOrchestratorService {
     resolved: ResolvedStep[],
     labels: Record<string, string>
   ) {
-    const core = this.coreApi();
+    const core = await this.coreApi(ctx.namespace);
     const name = jobEnvSecretName(ctx.jobId);
     const desired = this.buildEnvSecret(name, ctx.namespace, resolved, labels);
     if (!desired) {
@@ -604,7 +595,7 @@ export class JobsOrchestratorService {
 
   private async readCronJob(namespace: string, name: string): Promise<k8s.V1CronJob | null> {
     try {
-      return (await this.batchApi().readNamespacedCronJob(name, namespace)).body;
+      return (await (await this.batchApi(namespace)).readNamespacedCronJob(name, namespace)).body;
     } catch (err: any) {
       if (err?.statusCode === 404 || err?.response?.statusCode === 404) return null;
       throw err;
@@ -613,7 +604,7 @@ export class JobsOrchestratorService {
 
   private async deleteCronJobIfExists(namespace: string, name: string) {
     try {
-      await this.batchApi().deleteNamespacedCronJob(name, namespace);
+      await (await this.batchApi(namespace)).deleteNamespacedCronJob(name, namespace);
     } catch (err: any) {
       if (err?.statusCode !== 404 && err?.response?.statusCode !== 404) {
         this.logger.warn(`Failed to delete CronJob ${namespace}/${name}: ${err?.message}`);
@@ -635,6 +626,7 @@ export class JobsOrchestratorService {
     if (job.steps.length === 0) {
       throw new BadRequestException('This job has no steps');
     }
+    await this.clusters.kcFor(job.project.namespace);
 
     if (job.concurrencyPolicy === 'forbid' && !opts.allowConcurrent) {
       const active = await this.prisma.jobRun.findFirst({
@@ -693,7 +685,7 @@ export class JobsOrchestratorService {
     const desired = this.buildScriptsConfigMap(name, ctx.namespace, steps, labels);
     if (!desired) return;
     try {
-      await this.coreApi().createNamespacedConfigMap(ctx.namespace, desired);
+      await (await this.coreApi(ctx.namespace)).createNamespacedConfigMap(ctx.namespace, desired);
     } catch (err: any) {
       if (err?.statusCode !== 409 && err?.response?.statusCode !== 409) throw err;
     }
@@ -710,7 +702,7 @@ export class JobsOrchestratorService {
     const desired = this.buildEnvSecret(name, ctx.namespace, steps, labels);
     if (!desired) return;
     try {
-      await this.coreApi().createNamespacedSecret(ctx.namespace, desired);
+      await (await this.coreApi(ctx.namespace)).createNamespacedSecret(ctx.namespace, desired);
     } catch (err: any) {
       if (err?.statusCode !== 409 && err?.response?.statusCode !== 409) throw err;
     }
@@ -739,7 +731,9 @@ export class JobsOrchestratorService {
 
     const now = new Date();
     try {
-      const created = await this.batchApi().createNamespacedJob(ctx.namespace, manifest);
+      const created = await (
+        await this.batchApi(ctx.namespace)
+      ).createNamespacedJob(ctx.namespace, manifest);
       await this.prisma.jobRunStep.update({
         where: { runId_stepOrder: { runId, stepOrder } },
         data: {
@@ -780,12 +774,13 @@ export class JobsOrchestratorService {
     this.jobsService.emitRunChanged(ctx.organizationId, ctx.projectId, ctx.jobId, fresh);
   }
 
-  async materializeCronRun(k8sJob: k8s.V1Job): Promise<void> {
+  async materializeCronRun(k8sJob: k8s.V1Job, sourceClusterId = HOME_CLUSTER): Promise<void> {
     const uid = k8sJob.metadata?.uid;
     const k8sName = k8sJob.metadata?.name;
     const namespace = k8sJob.metadata?.namespace;
     const jobId = k8sJob.metadata?.labels?.[LABEL_JOB_ID];
     if (!uid || !k8sName || !namespace || !jobId) return;
+    if ((await this.clusters.clusterOf(namespace)) !== sourceClusterId) return;
 
     const existing = await this.prisma.jobRunStep.findUnique({
       where: { k8sJobUid: uid },
@@ -800,6 +795,7 @@ export class JobsOrchestratorService {
         project: { select: { id: true, namespace: true, organizationId: true } }
       }
     });
+    if (job && job.project.namespace !== namespace) return;
     if (!job || job.steps.length === 0) {
       await this.deleteK8sJob(namespace, k8sName);
       return;
@@ -915,7 +911,9 @@ export class JobsOrchestratorService {
     );
 
     try {
-      await this.batchApi().patchNamespacedJob(
+      await (
+        await this.batchApi(namespace)
+      ).patchNamespacedJob(
         k8sName,
         namespace,
         { metadata: { labels: { [LABEL_RUN_ID]: run.id } } },
@@ -990,7 +988,9 @@ export class JobsOrchestratorService {
   }
 
   async deleteK8sJob(namespace: string, name: string): Promise<void> {
-    await this.batchApi()
+    const batch = await this.batchApi(namespace).catch(() => null);
+    if (!batch) return;
+    await batch
       .deleteNamespacedJob(
         name,
         namespace,
@@ -1103,7 +1103,7 @@ export class JobsOrchestratorService {
     jobName: string
   ): Promise<{ logs: string | null; truncated: boolean; exitCode: number | null }> {
     try {
-      const core = this.coreApi();
+      const core = await this.coreApi(namespace);
       const pods = await core.listNamespacedPod(
         namespace,
         undefined,
@@ -1167,7 +1167,7 @@ export class JobsOrchestratorService {
   }
 
   async fetchLiveStepLogs(namespace: string, jobName: string): Promise<string | null> {
-    const core = this.coreApi();
+    const core = await this.coreApi(namespace);
     const pods = await core.listNamespacedPod(
       namespace,
       undefined,
@@ -1229,12 +1229,12 @@ export class JobsOrchestratorService {
       return this.jobsService.getRunDetail(runId);
     }
 
+    const batch = await this.batchApi(ctx.namespace);
     const claimed = await this.prisma.jobRun.updateMany({
       where: { id: runId, status: { in: ['pending', 'running'] } },
       data: { status: 'canceled', finishedAt: new Date() }
     });
     if (claimed.count > 0) {
-      const batch = this.batchApi();
       for (const step of run.steps) {
         if (step.status === 'running' && step.k8sJobName) {
           await batch
@@ -1269,8 +1269,8 @@ export class JobsOrchestratorService {
     project: { namespace: string; organizationId: string; id: string };
   }): Promise<void> {
     const namespace = job.project.namespace;
-    const batch = this.batchApi();
-    const core = this.coreApi();
+    const batch = await this.batchApi(namespace);
+    const core = await this.coreApi(namespace);
 
     await this.deleteCronJobIfExists(namespace, cronJobNameFor(job.id));
 

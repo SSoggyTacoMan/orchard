@@ -2,12 +2,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import * as k8s from '@kubernetes/client-node';
 import { PrismaService } from '../prisma/prisma.service';
-import { KubernetesService } from '../kubernetes/kubernetes.service';
+import { ClusterRegistryService } from '../kubernetes/cluster-registry.service';
 import { LeaderElectionService } from '../events/leader-election.service';
 import {
   JobsOrchestratorService,
   RunContext,
   LABEL_JOB_ID,
+  LABEL_RUN_ID,
   runEnvSecretName,
   runScriptsConfigMapName
 } from './jobs-orchestrator.service';
@@ -27,33 +28,39 @@ export class JobsSyncService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly kubernetes: KubernetesService,
+    private readonly clusters: ClusterRegistryService,
     private readonly leader: LeaderElectionService,
     private readonly orchestrator: JobsOrchestratorService,
     private readonly informer: JobConsumer
   ) {}
 
-  private batchApi() {
-    this.kubernetes.ensureKubeConfig();
-    return this.kubernetes.kc!.makeApiClient(k8s.BatchV1Api);
-  }
-
-  private coreApi() {
-    this.kubernetes.ensureKubeConfig();
-    return this.kubernetes.kc!.makeApiClient(k8s.CoreV1Api);
+  private usableClusters(): { clusterId: string; kc: k8s.KubeConfig }[] {
+    return this.clusters.usableIds().flatMap((clusterId) => {
+      const kc = this.clusters.kc(clusterId);
+      return kc ? [{ clusterId, kc }] : [];
+    });
   }
 
   @Interval(SWEEP_INTERVAL_MS)
   async sweep() {
     if (!this.leader.isLeader()) return;
     if (this.ticking) return;
-    if (!this.kubernetes.kc) return;
+    const targets = this.usableClusters();
+    if (targets.length === 0) return;
     this.ticking = true;
     try {
       await this.reconcileActiveRuns();
-      await this.adoptUnmappedJobs();
+      for (const { clusterId, kc } of targets) {
+        await this.adoptUnmappedJobs(clusterId, kc.makeApiClient(k8s.BatchV1Api));
+      }
       await this.resyncCronJobs();
-      await this.gcFinished();
+      for (const { clusterId, kc } of targets) {
+        await this.gcFinished(
+          clusterId,
+          kc.makeApiClient(k8s.BatchV1Api),
+          kc.makeApiClient(k8s.CoreV1Api)
+        );
+      }
     } catch (err) {
       this.logger.warn(`jobs sweep failed: ${(err as Error)?.message ?? err}`);
     } finally {
@@ -76,7 +83,6 @@ export class JobsSyncService {
       }
     });
 
-    const batch = this.batchApi();
     const now = Date.now();
 
     for (const run of runs) {
@@ -86,6 +92,10 @@ export class JobsSyncService {
         organizationId: run.job.project.organizationId,
         namespace: run.job.project.namespace
       };
+      const kc = await this.clusters.kcForOrNull(ctx.namespace);
+      if (!kc) continue;
+      const batch = kc.makeApiClient(k8s.BatchV1Api);
+      const core = kc.makeApiClient(k8s.CoreV1Api);
 
       const startedAt = run.startedAt ?? run.createdAt;
       if (now - startedAt.getTime() > run.job.runTimeoutSeconds * 1000) {
@@ -183,7 +193,7 @@ export class JobsSyncService {
       const activePods = k8sJob.status?.active ?? 0;
       const anyProgress = (k8sJob.status?.succeeded ?? 0) + (k8sJob.status?.failed ?? 0);
       if (jobAge > QUOTA_CHECK_AGE_MS && activePods === 0 && anyProgress === 0) {
-        const failure = await this.findCreateFailure(ctx.namespace, current.k8sJobName);
+        const failure = await this.findCreateFailure(core, ctx.namespace, current.k8sJobName);
         if (failure) {
           await this.orchestrator.deleteK8sJob(ctx.namespace, current.k8sJobName);
           await this.prisma.jobRunStep.updateMany({
@@ -204,9 +214,13 @@ export class JobsSyncService {
     }
   }
 
-  private async findCreateFailure(namespace: string, jobName: string): Promise<string | null> {
+  private async findCreateFailure(
+    core: k8s.CoreV1Api,
+    namespace: string,
+    jobName: string
+  ): Promise<string | null> {
     try {
-      const events = await this.coreApi().listNamespacedEvent(
+      const events = await core.listNamespacedEvent(
         namespace,
         undefined,
         undefined,
@@ -222,8 +236,12 @@ export class JobsSyncService {
     }
   }
 
-  private async adoptUnmappedJobs() {
-    const batch = this.batchApi();
+  private async owns(clusterId: string, namespace: string | undefined): Promise<boolean> {
+    if (!namespace) return false;
+    return (await this.clusters.clusterOf(namespace)) === clusterId;
+  }
+
+  private async adoptUnmappedJobs(clusterId: string, batch: k8s.BatchV1Api) {
     let items: k8s.V1Job[] = [];
     try {
       const res = await batch.listJobForAllNamespaces(
@@ -234,13 +252,14 @@ export class JobsSyncService {
       );
       items = res.body.items ?? [];
     } catch (err: any) {
-      this.logger.warn(`listJobForAllNamespaces failed: ${err?.message}`);
+      this.logger.warn(`listJobForAllNamespaces on cluster ${clusterId} failed: ${err?.message}`);
       return;
     }
 
     for (const item of items) {
       const uid = item.metadata?.uid;
       if (!uid) continue;
+      if (!(await this.owns(clusterId, item.metadata?.namespace))) continue;
       const mapped = await this.prisma.jobRunStep.findUnique({
         where: { k8sJobUid: uid },
         select: { id: true }
@@ -248,10 +267,22 @@ export class JobsSyncService {
       if (mapped) continue;
 
       const jobId = item.metadata?.labels?.[LABEL_JOB_ID];
-      const jobExists = jobId
-        ? await this.prisma.job.findUnique({ where: { id: jobId }, select: { id: true } })
+      const jobRow = jobId
+        ? await this.prisma.job.findUnique({
+            where: { id: jobId },
+            select: { id: true, project: { select: { namespace: true } } }
+          })
         : null;
-      if (!jobExists) {
+      if (jobRow && jobRow.project.namespace !== item.metadata?.namespace) continue;
+      const runId = item.metadata?.labels?.[LABEL_RUN_ID];
+      if (jobRow && runId) {
+        const run = await this.prisma.jobRun.findUnique({
+          where: { id: runId },
+          select: { jobId: true }
+        });
+        if (run && run.jobId !== jobRow.id) continue;
+      }
+      if (!jobRow) {
         if (item.metadata?.name && item.metadata.namespace) {
           await this.orchestrator.deleteK8sJob(item.metadata.namespace, item.metadata.name);
         }
@@ -276,9 +307,7 @@ export class JobsSyncService {
     }
   }
 
-  private async gcFinished() {
-    const batch = this.batchApi();
-    const core = this.coreApi();
+  private async gcFinished(clusterId: string, batch: k8s.BatchV1Api, core: k8s.CoreV1Api) {
     let items: k8s.V1Job[] = [];
     try {
       const res = await batch.listJobForAllNamespaces(
@@ -298,15 +327,23 @@ export class JobsSyncService {
       const namespace = item.metadata?.namespace;
       if (!uid || !name || !namespace) continue;
       if (!jobTerminalOutcome(item).terminal) continue;
+      if (!(await this.owns(clusterId, namespace))) continue;
 
       const step = await this.prisma.jobRunStep.findUnique({
         where: { k8sJobUid: uid },
         select: {
           status: true,
-          run: { select: { id: true, status: true } }
+          run: {
+            select: {
+              id: true,
+              status: true,
+              job: { select: { project: { select: { namespace: true } } } }
+            }
+          }
         }
       });
       if (!step) continue;
+      if (step.run.job.project.namespace !== namespace) continue;
       if (RUN_ACTIVE_STATUSES.includes(step.run.status as any)) continue;
       if (['pending', 'running'].includes(step.status)) continue;
 

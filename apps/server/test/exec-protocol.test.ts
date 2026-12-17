@@ -71,6 +71,7 @@ test('HTTP rejections map onto permanent websocket close codes', () => {
   assert.equal(rejectionCloseCode(403), 4403);
   assert.equal(rejectionCloseCode(404), 4404);
   assert.equal(rejectionCloseCode(500), 1011);
+  assert.equal(rejectionCloseCode(503), 4500);
 });
 
 test('status frames are JSON control frames the client renders outside the buffer', () => {

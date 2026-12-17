@@ -60,3 +60,32 @@ test('a view read serves the last snapshot and refreshes behind it, a strict rea
   assert.equal(tooOld[0].namespace, 'ns-4');
   invalidateClusterSnapshot();
 });
+
+test('each cluster keeps its own snapshot and in-flight list', async () => {
+  const { clusterPods, invalidateClusterSnapshot } =
+    await import('../src/kubernetes/cluster-snapshot');
+  invalidateClusterSnapshot();
+  const home = fakeCluster();
+  const member = fakeCluster();
+
+  const [homePods, memberPods] = await Promise.all([
+    clusterPods(home.kc),
+    clusterPods(member.kc, { clusterId: 'fra' })
+  ]);
+  assert.equal(home.lists(), 1);
+  assert.equal(member.lists(), 1);
+  assert.equal(homePods[0].namespace, 'ns-1');
+  assert.equal(memberPods[0].namespace, 'ns-1');
+
+  await clusterPods(member.kc, { clusterId: 'fra' });
+  await clusterPods(home.kc, { clusterId: 'home' });
+  assert.equal(home.lists(), 1);
+  assert.equal(member.lists(), 1);
+
+  invalidateClusterSnapshot('fra');
+  await clusterPods(member.kc, { clusterId: 'fra' });
+  await clusterPods(home.kc);
+  assert.equal(member.lists(), 2);
+  assert.equal(home.lists(), 1);
+  invalidateClusterSnapshot();
+});

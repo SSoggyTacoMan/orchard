@@ -78,8 +78,9 @@ function harness() {
         return [];
       }
     },
-    KubernetesService: {
-      ensureKubeConfig: () => {
+    ClusterRegistryService: {
+      clusterOf: async () => 'home',
+      kcFor: async () => {
         calls.push('kube');
         throw new Error('kube reached');
       }

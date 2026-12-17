@@ -11,6 +11,7 @@ import {
   maxPublicPortsPerOrg,
   nodePortExposureEnabled
 } from '../src/projects/public-exposure-quota';
+import { homeRegistry } from './support/home-registry';
 
 const prismaWith = (external: number, published: number, databases: number) =>
   ({
@@ -80,7 +81,7 @@ test('createDeployment ignores a tenant-chosen nodePort and non-TCP/UDP protocol
   } as any;
   const kube: any = new (KubernetesService as any)({});
   kube.kc = kc;
-  const svc = new (K8sWorkloadService as any)({}, kube, {}, {});
+  const svc = new (K8sWorkloadService as any)({}, kube, {}, {}, homeRegistry(kube));
   await svc.createDeployment({
     namespace: 'ns',
     name: 'x',

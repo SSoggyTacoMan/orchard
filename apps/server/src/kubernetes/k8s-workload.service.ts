@@ -23,6 +23,7 @@ import {
   buildPlacement
 } from './kubernetes.service';
 import { K8sNamespaceService } from './k8s-namespace.service';
+import { ClusterRegistryService, HOME_CLUSTER } from './cluster-registry.service';
 import {
   sanitizePortEntries,
   mapServicePorts,
@@ -101,16 +102,6 @@ import {
   buildVolumeReplacePatch
 } from './volume-patch';
 
-/**
- * Workloads + pods + tailscale sidecar: Deployments and Pods CRUD, env/
- * health-check/volume updates, scale/restart, image bumps, pod logs/
- * events/metrics, deployment-pods aggregation, and the tailscale sidecar
- * patch flows.
- *
- * Shares kubeconfig + a few cross-domain helpers (createPVC, mapServicePorts,
- * getDefaultNodeIp) with the core KubernetesService via injection: `this.kc`,
- * `this.ensureKubeConfig()`, etc. are delegated below.
- */
 // Only the fields Orchard sets. The API server fills in the rest (scheme,
 // successThreshold, termination grace), and comparing those would report drift
 // on every read.
@@ -161,11 +152,12 @@ export class K8sWorkloadService {
     private readonly prisma: PrismaService,
     private readonly kubernetes: KubernetesService,
     private readonly namespaces: K8sNamespaceService,
-    private readonly audit: AuditService
+    private readonly audit: AuditService,
+    private readonly clusters: ClusterRegistryService
   ) {}
 
-  private get kc(): k8s.KubeConfig | null {
-    return this.kubernetes.kc;
+  private kcFor(namespace: string | null | undefined): Promise<k8s.KubeConfig> {
+    return this.clusters.kcFor(String(namespace ?? '').trim() || null);
   }
 
   async syncComposeAliases(
@@ -173,8 +165,7 @@ export class K8sWorkloadService {
     stackId: string,
     aliases: { name: string; target: string; ports: { port: number; protocol: string }[] }[]
   ): Promise<{ conflicts: string[] }> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcFor(namespace)).makeApiClient(k8s.CoreV1Api);
     const owner = 'orchard.my/compose-alias-stack';
     const body = (alias: (typeof aliases)[number]) => ({
       metadata: { name: alias.name, labels: { [owner]: stackId } },
@@ -242,23 +233,21 @@ export class K8sWorkloadService {
     return { conflicts: [] };
   }
 
-  private ensureKubeConfig() {
-    this.kubernetes.ensureKubeConfig();
-  }
-
-  private getDefaultNodeIp(coreApi: k8s.CoreV1Api) {
-    return this.kubernetes.getDefaultNodeIp(coreApi);
+  private async getDefaultNodeIp(coreApi: k8s.CoreV1Api, namespace: string) {
+    return this.kubernetes.getDefaultNodeIp(coreApi, await this.clusters.clusterOf(namespace));
   }
 
   private createPVC(namespace: string, name: string, storageSize = '1Gi') {
     return this.kubernetes.createPVC(namespace, name, storageSize);
   }
 
-  async volumeUsageOnNodes(nodeNames: string[]): Promise<Map<string, VolumeUsage>> {
-    this.ensureKubeConfig();
+  async volumeUsageOnNodes(
+    nodeNames: string[],
+    namespace?: string
+  ): Promise<Map<string, VolumeUsage>> {
     const usage = new Map<string, VolumeUsage>();
-    if (!this.kc) return usage;
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const kc = await this.kcFor(namespace);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
     await Promise.all(
       [...new Set(nodeNames)].map(async (name) => {
         try {
@@ -275,9 +264,7 @@ export class K8sWorkloadService {
   }
 
   async updateDeploymentResources(namespace: string, deploymentName: string, resources: PodSizing) {
-    this.ensureKubeConfig();
-    if (!this.kc) return;
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+    const appsApi = (await this.kcFor(namespace)).makeApiClient(k8s.AppsV1Api);
     const existing = await appsApi.readNamespacedDeployment(deploymentName, namespace);
     const containers = existing.body.spec?.template?.spec?.containers;
     if (!containers || containers.length === 0) {
@@ -313,9 +300,7 @@ export class K8sWorkloadService {
   }
 
   async removeDeploymentResources(namespace: string, deploymentName: string) {
-    this.ensureKubeConfig();
-    if (!this.kc) return;
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+    const appsApi = (await this.kcFor(namespace)).makeApiClient(k8s.AppsV1Api);
     const existing = await appsApi.readNamespacedDeployment(deploymentName, namespace);
     const containers = existing.body.spec?.template?.spec?.containers;
     if (!containers || containers.length === 0) {
@@ -353,9 +338,8 @@ export class K8sWorkloadService {
   }
 
   async listPods(namespace = 'midnight-staging') {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
 
     if (!cleanNamespace || cleanNamespace.length === 0) {
       throw new BadRequestException('Namespace parameter is required');
@@ -364,7 +348,7 @@ export class K8sWorkloadService {
     console.log('[API] Fetching pods from namespace:', cleanNamespace);
 
     try {
-      const api = this.kc.makeApiClient(k8s.CoreV1Api);
+      const api = kc.makeApiClient(k8s.CoreV1Api);
       const podList = await api.listNamespacedPod(cleanNamespace);
 
       const pods = podList.body.items.map((pod) => ({
@@ -410,13 +394,12 @@ export class K8sWorkloadService {
   }
 
   async getKubernetesDeployment(deploymentName: string, namespace = 'midnight-staging') {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanDeploymentName = String(deploymentName).trim();
 
     try {
-      const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+      const appsApi = kc.makeApiClient(k8s.AppsV1Api);
       const k8sDeployment = await appsApi.readNamespacedDeployment(
         cleanDeploymentName,
         cleanNamespace
@@ -455,15 +438,14 @@ export class K8sWorkloadService {
   }
 
   async getPod(podName: string, namespace = 'midnight-staging') {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanPodName = String(podName).trim();
 
     console.log('[API] Fetching pod:', cleanPodName, 'from namespace:', cleanNamespace);
 
     try {
-      const api = this.kc.makeApiClient(k8s.CoreV1Api);
+      const api = kc.makeApiClient(k8s.CoreV1Api);
       const pod = await api.readNamespacedPod(cleanPodName, cleanNamespace);
 
       return pod.body;
@@ -485,13 +467,12 @@ export class K8sWorkloadService {
   }
 
   async deletePod(podName: string, namespace = 'midnight-staging') {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanPodName = String(podName).trim();
 
     try {
-      const api = this.kc.makeApiClient(k8s.CoreV1Api);
+      const api = kc.makeApiClient(k8s.CoreV1Api);
       await api.deleteNamespacedPod(cleanPodName, cleanNamespace);
       return { success: true, message: `Pod ${cleanPodName} deleted` };
     } catch (error) {
@@ -517,9 +498,8 @@ export class K8sWorkloadService {
     sinceSeconds?: number,
     sinceTime?: string
   ) {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanPodName = String(podName).trim();
     const cleanContainerName = containerName ? String(containerName).trim() : '';
 
@@ -533,7 +513,7 @@ export class K8sWorkloadService {
     );
 
     try {
-      const api = this.kc.makeApiClient(k8s.CoreV1Api);
+      const api = kc.makeApiClient(k8s.CoreV1Api);
       const pod = await api.readNamespacedPod(cleanPodName, cleanNamespace);
       const containers = pod.body.spec?.containers?.map((c) => c.name) || [];
 
@@ -690,7 +670,8 @@ export class K8sWorkloadService {
     tailLines: number,
     previous: boolean
   ): Promise<string> {
-    const cluster = this.kc.getCurrentCluster();
+    const kc = await this.kcFor(namespace);
+    const cluster = kc.getCurrentCluster();
     if (!cluster) {
       throw new BadRequestException({
         error: 'Failed to fetch logs',
@@ -710,7 +691,7 @@ export class K8sWorkloadService {
     );
 
     const opts: https.RequestOptions = { method: 'GET' };
-    await this.kc.applyToHTTPSOptions(opts);
+    await kc.applyToHTTPSOptions(opts);
 
     return new Promise<string>((resolve, reject) => {
       const req = https.request(url, opts, (res) => {
@@ -746,8 +727,8 @@ export class K8sWorkloadService {
   }
 
   async getPodContainers(podName: string, namespace: string): Promise<string[]> {
-    this.ensureKubeConfig();
-    const api = this.kc.makeApiClient(k8s.CoreV1Api);
+    const kc = await this.kcFor(namespace);
+    const api = kc.makeApiClient(k8s.CoreV1Api);
     const pod = await api.readNamespacedPod(podName, namespace);
     return (pod.body.spec?.containers ?? []).map((c) => c.name);
   }
@@ -767,20 +748,10 @@ export class K8sWorkloadService {
     onLine: (line: string) => void,
     onEnd: (err?: Error) => void
   ): () => void {
-    this.ensureKubeConfig();
-    const cluster = this.kc.getCurrentCluster();
-    if (!cluster) {
-      onEnd(new Error('No current cluster in kubeconfig'));
-      return () => {};
-    }
-
     const params = new URLSearchParams({ follow: 'true', timestamps: 'true' });
     if (container) params.set('container', container);
     if (opts.sinceTime) params.set('sinceTime', opts.sinceTime);
     else if (opts.tailLines !== undefined) params.set('tailLines', String(opts.tailLines));
-    const url = new URL(
-      `${cluster.server}/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/log?${params.toString()}`
-    );
 
     let ended = false;
     const finish = (err?: Error) => {
@@ -791,8 +762,18 @@ export class K8sWorkloadService {
 
     let req: import('http').ClientRequest | null = null;
     const start = async () => {
+      const kc = await this.kcFor(namespace);
+      const cluster = kc.getCurrentCluster();
+      if (!cluster) {
+        finish(new Error('No current cluster in kubeconfig'));
+        return;
+      }
+      const url = new URL(
+        `${cluster.server}/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/log?${params.toString()}`
+      );
       const httpsOpts: https.RequestOptions = { method: 'GET' };
-      await this.kc.applyToHTTPSOptions(httpsOpts);
+      await kc.applyToHTTPSOptions(httpsOpts);
+      if (ended) return;
       req = https.request(url, httpsOpts, (res) => {
         if ((res.statusCode ?? 500) >= 400) {
           let body = '';
@@ -851,14 +832,13 @@ export class K8sWorkloadService {
   }
 
   async listDeployments(namespace = 'midnight-staging') {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
 
     console.log('[API] Fetching deployments from namespace:', cleanNamespace);
 
     try {
-      const api = this.kc.makeApiClient(k8s.AppsV1Api);
+      const api = kc.makeApiClient(k8s.AppsV1Api);
       const deploymentList = await api.listNamespacedDeployment(cleanNamespace);
 
       const deployments = deploymentList.body.items.map((deployment) => ({
@@ -896,9 +876,8 @@ export class K8sWorkloadService {
   }
 
   async createDeployment(options: CreateDeploymentOptions) {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(options.namespace || '').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanName = String(options.name || '').trim();
     const cleanImage = String(options.image || '').trim();
     const replicas = Math.max(1, options.replicas || 1);
@@ -951,8 +930,8 @@ export class K8sWorkloadService {
     let externalAddress: string | null = null;
 
     try {
-      const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-      const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+      const appsApi = kc.makeApiClient(k8s.AppsV1Api);
+      const coreApi = kc.makeApiClient(k8s.CoreV1Api);
 
       const selectorLabels = {
         'app.kubernetes.io/name': cleanName
@@ -1145,7 +1124,7 @@ export class K8sWorkloadService {
               return port;
             });
           }
-          externalAddress = await this.getDefaultNodeIp(coreApi);
+          externalAddress = await this.getDefaultNodeIp(coreApi, cleanNamespace);
         }
       } catch (error) {
         if (deploymentCreated) {
@@ -1237,10 +1216,9 @@ export class K8sWorkloadService {
     minAvailable: number;
     replicas: number;
   }): Promise<{ applied: boolean; minAvailable: number }> {
-    this.ensureKubeConfig();
-
     const cleanName = String(options.name || '').trim();
     const cleanNamespace = String(options.namespace || '').trim();
+    const kc = await this.kcFor(cleanNamespace);
 
     if (!cleanName) {
       throw new BadRequestException('Deployment name is required');
@@ -1253,7 +1231,7 @@ export class K8sWorkloadService {
 
     if (!disruptionBudgetActive(minAvailable, options.replicas)) {
       try {
-        await this.kc
+        await kc
           .makeApiClient(k8s.PolicyV1Api)
           .deleteNamespacedPodDisruptionBudget(cleanName, cleanNamespace);
       } catch (error) {
@@ -1267,7 +1245,7 @@ export class K8sWorkloadService {
       namespace: cleanNamespace,
       minAvailable
     });
-    await k8s.KubernetesObjectApi.makeApiClient(this.kc).patch(
+    await k8s.KubernetesObjectApi.makeApiClient(kc).patch(
       manifest,
       undefined,
       undefined,
@@ -1327,7 +1305,7 @@ export class K8sWorkloadService {
     secretData: Record<string, string> | null
   ): Promise<boolean> {
     const name = `${deploymentName}-env`;
-    const coreApi = this.kc!.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcFor(namespace)).makeApiClient(k8s.CoreV1Api);
     if (!secretData) {
       return this.deleteEnvSecret(coreApi, namespace, name);
     }
@@ -1398,9 +1376,8 @@ export class K8sWorkloadService {
   }
 
   async updateDeploymentEnv(options: UpdateDeploymentEnvOptions) {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(options.namespace || '').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanName = String(options.deploymentName || '').trim();
 
     if (!cleanNamespace) {
@@ -1420,7 +1397,7 @@ export class K8sWorkloadService {
     const secretChanged = await this.upsertEnvSecret(cleanNamespace, cleanName, secretData);
 
     try {
-      const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+      const appsApi = kc.makeApiClient(k8s.AppsV1Api);
 
       const existing = await appsApi.readNamespacedDeployment(cleanName, cleanNamespace);
 
@@ -1545,9 +1522,10 @@ export class K8sWorkloadService {
   }) {
     const cleanName = String(options.deploymentName || '').trim();
     const cleanNamespace = String(options.namespace || '').trim();
+    const kc = await this.kcFor(cleanNamespace);
 
     try {
-      const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+      const appsApi = kc.makeApiClient(k8s.AppsV1Api);
       const existing = await appsApi.readNamespacedDeployment(cleanName, cleanNamespace);
 
       const containers = existing.body.spec?.template?.spec?.containers;
@@ -1761,9 +1739,8 @@ export class K8sWorkloadService {
     }[];
     deployStrategy?: 'rollingUpdate' | 'recreate';
   }) {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(options.namespace || '').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanName = String(options.deploymentName || '').trim();
 
     if (!cleanNamespace) {
@@ -1819,7 +1796,7 @@ export class K8sWorkloadService {
     });
 
     try {
-      const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+      const appsApi = kc.makeApiClient(k8s.AppsV1Api);
 
       const existing = await appsApi.readNamespacedDeployment(cleanName, cleanNamespace);
 
@@ -1917,9 +1894,8 @@ export class K8sWorkloadService {
   }
 
   async deleteDeployment(deploymentName: string, namespace = 'midnight-staging') {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanName = String(deploymentName || '').trim();
 
     if (!cleanNamespace) {
@@ -1931,8 +1907,8 @@ export class K8sWorkloadService {
     }
 
     try {
-      const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-      const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+      const appsApi = kc.makeApiClient(k8s.AppsV1Api);
+      const coreApi = kc.makeApiClient(k8s.CoreV1Api);
 
       try {
         await appsApi.deleteNamespacedDeployment(cleanName, cleanNamespace);
@@ -1955,7 +1931,7 @@ export class K8sWorkloadService {
 
       // An orphaned PodDisruptionBudget matches nothing, but it still shows up
       // as a permanently unsatisfied budget on every drain report.
-      await this.kc
+      await kc
         .makeApiClient(k8s.PolicyV1Api)
         .deleteNamespacedPodDisruptionBudget(cleanName, cleanNamespace)
         .catch(() => {});
@@ -1982,7 +1958,7 @@ export class K8sWorkloadService {
   }
 
   async syncNamespaceToDatabase(namespace: string) {
-    this.ensureKubeConfig();
+    const kc = await this.kcFor(namespace);
 
     console.log('[Sync] Syncing namespace to database:', namespace);
 
@@ -1998,8 +1974,8 @@ export class K8sWorkloadService {
     const project = { id: scope.projectId };
 
     try {
-      const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-      const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+      const appsApi = kc.makeApiClient(k8s.AppsV1Api);
+      const coreApi = kc.makeApiClient(k8s.CoreV1Api);
 
       const deploymentList = await appsApi.listNamespacedDeployment(namespace);
 
@@ -2085,7 +2061,7 @@ export class K8sWorkloadService {
           const ingressStatus = serviceResponse.body.status?.loadBalancer?.ingress?.[0];
           let externalIp = ingressStatus?.ip || ingressStatus?.hostname || null;
           if (!externalIp && serviceTypeRaw === 'NodePort') {
-            externalIp = await this.getDefaultNodeIp(coreApi);
+            externalIp = await this.getDefaultNodeIp(coreApi, namespace);
           }
 
           const rawPorts: DeploymentPortInput[] = servicePorts.map((servicePort, index) => {
@@ -2257,9 +2233,8 @@ export class K8sWorkloadService {
     namespace = 'midnight-staging',
     resources?: PodSizing
   ) {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanDeploymentName = String(deploymentName).trim();
 
     console.log(
@@ -2270,7 +2245,7 @@ export class K8sWorkloadService {
     );
 
     try {
-      const api = this.kc.makeApiClient(k8s.AppsV1Api);
+      const api = kc.makeApiClient(k8s.AppsV1Api);
 
       const patch = {
         ...(resources ? noLimitsMetadataPatch(resources) : {}),
@@ -2334,8 +2309,8 @@ export class K8sWorkloadService {
   }
 
   async patchDeploymentReplicas(deploymentName: string, namespace: string, replicas: number) {
-    this.ensureKubeConfig();
-    const api = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(namespace);
+    const api = kc.makeApiClient(k8s.AppsV1Api);
     await api.patchNamespacedDeployment(
       deploymentName,
       namespace,
@@ -2350,9 +2325,8 @@ export class K8sWorkloadService {
   }
 
   async scaleDeployment(deploymentName: string, namespace: string, replicas: number) {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanDeploymentName = String(deploymentName).trim();
 
     if (replicas < 0 || !Number.isInteger(replicas)) {
@@ -2372,7 +2346,7 @@ export class K8sWorkloadService {
     );
 
     try {
-      const api = this.kc.makeApiClient(k8s.AppsV1Api);
+      const api = kc.makeApiClient(k8s.AppsV1Api);
 
       const patch = {
         spec: {
@@ -2447,8 +2421,8 @@ export class K8sWorkloadService {
     namespace: string,
     strategy: DeployStrategy
   ) {
-    this.ensureKubeConfig();
-    const api = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(namespace);
+    const api = kc.makeApiClient(k8s.AppsV1Api);
     const cleanName = String(deploymentName).trim();
     const cleanNamespace = String(namespace).trim();
 
@@ -2495,8 +2469,8 @@ export class K8sWorkloadService {
     namespace: string,
     policy: 'Always' | 'IfNotPresent'
   ) {
-    this.ensureKubeConfig();
-    const api = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(namespace);
+    const api = kc.makeApiClient(k8s.AppsV1Api);
     const cleanName = String(deploymentName).trim();
     const cleanNamespace = String(namespace).trim();
 
@@ -2608,12 +2582,9 @@ export class K8sWorkloadService {
     const cleanNamespace = String(namespace).trim();
     let live: k8s.V1Deployment;
     try {
-      this.ensureKubeConfig();
+      const kc = await this.kcFor(cleanNamespace);
       live = (
-        await this.kc!.makeApiClient(k8s.AppsV1Api).readNamespacedDeployment(
-          cleanName,
-          cleanNamespace
-        )
+        await kc.makeApiClient(k8s.AppsV1Api).readNamespacedDeployment(cleanName, cleanNamespace)
       ).body;
     } catch (error) {
       if ((error as any)?.response?.statusCode !== 404) {
@@ -2639,7 +2610,8 @@ export class K8sWorkloadService {
     devices: DeviceRequest,
     pod: { tolerations: k8s.V1Toleration[]; runtimeClassName?: string | null }
   ): Promise<number> {
-    const core = this.kc!.makeApiClient(k8s.CoreV1Api);
+    const kc = await this.kcFor(deployment.metadata?.namespace);
+    const core = kc.makeApiClient(k8s.CoreV1Api);
     const resources = Object.keys(devices);
     const nodes = (await core.listNode()).body.items.filter((node) =>
       resources.every((resource) => Number(node.status?.allocatable?.[resource] ?? 0) > 0)
@@ -2661,7 +2633,7 @@ export class K8sWorkloadService {
       pods.push(...listed.body.items.filter((p) => !own(p)));
     }
     const scheduling = pod.runtimeClassName
-      ? (await this.kc!.makeApiClient(k8s.NodeV1Api).readRuntimeClass(pod.runtimeClassName)).body
+      ? (await kc.makeApiClient(k8s.NodeV1Api).readRuntimeClass(pod.runtimeClassName)).body
           .scheduling
       : undefined;
     const spec = deployment.spec?.template?.spec;
@@ -2678,8 +2650,8 @@ export class K8sWorkloadService {
   }
 
   async updateDeploymentDevices(deploymentName: string, namespace: string, devices: DeviceRequest) {
-    this.ensureKubeConfig();
-    const api = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(namespace);
+    const api = kc.makeApiClient(k8s.AppsV1Api);
     const cleanName = String(deploymentName).trim();
     const cleanNamespace = String(namespace).trim();
 
@@ -2773,8 +2745,8 @@ export class K8sWorkloadService {
     namespace: string,
     secrets: { name: string }[]
   ) {
-    this.ensureKubeConfig();
-    const api = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(namespace);
+    const api = kc.makeApiClient(k8s.AppsV1Api);
     const cleanName = String(deploymentName).trim();
     const cleanNamespace = String(namespace).trim();
 
@@ -2817,8 +2789,8 @@ export class K8sWorkloadService {
   }
 
   async readDeploymentPullSecrets(deploymentName: string, namespace: string): Promise<string[]> {
-    this.ensureKubeConfig();
-    const api = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(namespace);
+    const api = kc.makeApiClient(k8s.AppsV1Api);
     const live = await api.readNamespacedDeployment(
       String(deploymentName).trim(),
       String(namespace).trim()
@@ -2833,8 +2805,8 @@ export class K8sWorkloadService {
     name: string,
     auths: Record<string, { username: string; password: string; auth: string }> | null
   ): Promise<void> {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const kc = await this.kcFor(namespace);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
     if (!auths || Object.keys(auths).length === 0) {
       await coreApi.deleteNamespacedSecret(name, namespace).catch((err: any) => {
         const code = err?.statusCode ?? err?.response?.statusCode;
@@ -2890,8 +2862,8 @@ export class K8sWorkloadService {
     namespace: string,
     args: string[] | null
   ) {
-    this.ensureKubeConfig();
-    const api = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(namespace);
+    const api = kc.makeApiClient(k8s.AppsV1Api);
     const cleanName = String(deploymentName).trim();
     const cleanNamespace = String(namespace).trim();
 
@@ -2944,9 +2916,8 @@ export class K8sWorkloadService {
     args?: string[] | null,
     resources?: PodSizing
   ) {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanDeploymentName = String(deploymentName).trim();
     const cleanImage = String(image).trim();
 
@@ -2960,7 +2931,7 @@ export class K8sWorkloadService {
     );
 
     try {
-      const api = this.kc.makeApiClient(k8s.AppsV1Api);
+      const api = kc.makeApiClient(k8s.AppsV1Api);
 
       // A rolling update cannot hand a ReadWriteOnce PVC from the old pod to
       // the new one (Multi-Attach when they land on different nodes), so a
@@ -3124,9 +3095,9 @@ export class K8sWorkloadService {
       onProgress?: (detail: string) => void;
     }
   ): Promise<RolloutAssessment> {
-    this.ensureKubeConfig();
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const kc = await this.kcFor(namespace);
+    const appsApi = kc.makeApiClient(k8s.AppsV1Api);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
     const cleanName = String(deploymentName).trim();
     const cleanNamespace = String(namespace).trim();
     const timeoutMs = opts.timeoutMs ?? ROLLOUT_GATE_TIMEOUT_MS;
@@ -3187,8 +3158,8 @@ export class K8sWorkloadService {
     pollMs?: number;
     log?: (line: string) => void;
   }): Promise<{ ok: true; settled: boolean } | { ok: false; reason: string }> {
-    this.ensureKubeConfig();
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(opts.namespace);
+    const appsApi = kc.makeApiClient(k8s.AppsV1Api);
     const name = String(opts.deploymentName).trim();
     const namespace = String(opts.namespace).trim();
     const green = greenName(name);
@@ -3262,8 +3233,8 @@ export class K8sWorkloadService {
     pollMs?: number;
     log?: (line: string) => void;
   }): Promise<boolean> {
-    this.ensureKubeConfig();
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(opts.namespace);
+    const appsApi = kc.makeApiClient(k8s.AppsV1Api);
     const name = String(opts.deploymentName).trim();
     const namespace = String(opts.namespace).trim();
     const log = opts.log ?? (() => {});
@@ -3295,8 +3266,8 @@ export class K8sWorkloadService {
 
   /** The image a leftover green is serving, or null when there is no green. */
   async findGreen(deploymentName: string, namespace: string): Promise<{ image: string } | null> {
-    this.ensureKubeConfig();
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
+    const kc = await this.kcFor(namespace);
+    const appsApi = kc.makeApiClient(k8s.AppsV1Api);
     try {
       const green = (
         await appsApi.readNamespacedDeployment(greenName(String(deploymentName).trim()), namespace)
@@ -3310,7 +3281,7 @@ export class K8sWorkloadService {
   }
 
   private async pointServiceAt(name: string, namespace: string, slot: 'blue' | 'green') {
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = (await this.kcFor(namespace)).makeApiClient(k8s.CoreV1Api);
     const selector = slotSelector(name, slot);
     await coreApi.patchNamespacedService(
       name,
@@ -3372,8 +3343,8 @@ export class K8sWorkloadService {
   }
 
   async getPodEvents(podName: string, namespace: string) {
-    this.ensureKubeConfig();
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const kc = await this.kcFor(namespace);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
 
     try {
       const events = await coreApi.listNamespacedEvent(
@@ -3408,70 +3379,119 @@ export class K8sWorkloadService {
     }
   }
 
-  // Cluster-wide pod labels. Returns Map<"namespace/podName", labels>.
-  async getAllPodLabels(): Promise<Map<string, Record<string, string>>> {
-    const out = new Map<string, Record<string, string>>();
-    this.ensureKubeConfig();
-    if (!this.kc) return out;
-    try {
-      const api = this.kc.makeApiClient(k8s.CoreV1Api);
-      const res = await api.listPodForAllNamespaces();
-      for (const pod of res.body.items) {
-        const ns = pod.metadata?.namespace;
-        const name = pod.metadata?.name;
-        if (!ns || !name) continue;
-        out.set(`${ns}/${name}`, (pod.metadata?.labels || {}) as Record<string, string>);
+  private usableKubeConfigs(): { clusterId: string; kc: k8s.KubeConfig }[] {
+    this.clusters.require(HOME_CLUSTER);
+    return this.clusters
+      .usableIds()
+      .map((clusterId) => ({ clusterId, kc: this.clusters.kc(clusterId) }))
+      .filter((entry): entry is { clusterId: string; kc: k8s.KubeConfig } => !!entry.kc);
+  }
+
+  private async acrossClusters<T>(
+    collect: (clusterId: string, kc: k8s.KubeConfig) => Promise<[string, string, T][]>
+  ): Promise<Map<string, T>> {
+    const results = await Promise.all(
+      this.usableKubeConfigs().map(async ({ clusterId, kc }) => ({
+        clusterId,
+        entries: await collect(clusterId, kc)
+      }))
+    );
+    const out = new Map<string, T>();
+    const members = this.clusters.memberIds().length > 0;
+    const owners = members
+      ? await this.namespaceOwners(results.flatMap((r) => r.entries.map(([ns]) => ns)))
+      : null;
+    for (const { clusterId, entries } of results) {
+      for (const [ns, key, value] of entries) {
+        if (owners && (owners.get(ns) ?? HOME_CLUSTER) !== clusterId) continue;
+        out.set(key, value);
       }
-    } catch (err) {
-      console.error('[K8s] getAllPodLabels failed:', err instanceof Error ? err.message : err);
     }
     return out;
   }
 
-  // Cluster-wide pod metrics. Returns Map<"namespace/podName", {cpuMilli, memBytes}>.
+  private async namespaceOwners(namespaces: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(namespaces)];
+    if (unique.length === 0) return new Map();
+    const rows = await this.prisma.environment.findMany({
+      where: { namespace: { in: unique } },
+      select: { namespace: true, clusterId: true }
+    });
+    return new Map(rows.map((row) => [row.namespace, row.clusterId]));
+  }
+
+  async getAllPodLabels(): Promise<Map<string, Record<string, string>>> {
+    return this.acrossClusters(async (clusterId, kc) => {
+      const entries: [string, string, Record<string, string>][] = [];
+      try {
+        const res = await kc.makeApiClient(k8s.CoreV1Api).listPodForAllNamespaces();
+        for (const pod of res.body.items) {
+          const ns = pod.metadata?.namespace;
+          const name = pod.metadata?.name;
+          if (!ns || !name) continue;
+          entries.push([
+            ns,
+            `${ns}/${name}`,
+            (pod.metadata?.labels || {}) as Record<string, string>
+          ]);
+        }
+      } catch (err) {
+        console.error(
+          `[K8s] getAllPodLabels failed on cluster ${clusterId}:`,
+          err instanceof Error ? err.message : err
+        );
+      }
+      return entries;
+    });
+  }
+
   async getAllPodMetrics(): Promise<
     Map<string, { cpuMilli: number; memoryBytes: number; namespace: string; podName: string }>
   > {
-    const out = new Map<
-      string,
-      { cpuMilli: number; memoryBytes: number; namespace: string; podName: string }
-    >();
-    this.ensureKubeConfig();
-    if (!this.kc) return out;
-    try {
-      const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
-      const response = await customApi.listClusterCustomObject('metrics.k8s.io', 'v1beta1', 'pods');
-      const items = (response.body as any)?.items ?? [];
-      for (const item of items) {
-        const ns = item.metadata?.namespace as string | undefined;
-        const pod = item.metadata?.name as string | undefined;
-        if (!ns || !pod) continue;
-        let cpu = 0;
-        let mem = 0;
-        for (const c of item.containers ?? []) {
-          const cpuStr: string = c.usage?.cpu ?? '0';
-          const memStr: string = c.usage?.memory ?? '0';
-          if (cpuStr.endsWith('n')) cpu += parseInt(cpuStr, 10) / 1_000_000;
-          else if (cpuStr.endsWith('u')) cpu += parseInt(cpuStr, 10) / 1000;
-          else if (cpuStr.endsWith('m')) cpu += parseInt(cpuStr, 10);
-          else cpu += parseFloat(cpuStr) * 1000;
-          if (memStr.endsWith('Ki')) mem += parseInt(memStr, 10) * 1024;
-          else if (memStr.endsWith('Mi')) mem += parseInt(memStr, 10) * 1024 * 1024;
-          else if (memStr.endsWith('Gi')) mem += parseInt(memStr, 10) * 1024 * 1024 * 1024;
-          else mem += parseInt(memStr, 10);
+    return this.acrossClusters(async (clusterId, kc) => {
+      const entries: [
+        string,
+        string,
+        { cpuMilli: number; memoryBytes: number; namespace: string; podName: string }
+      ][] = [];
+      try {
+        const customApi = kc.makeApiClient(k8s.CustomObjectsApi);
+        const response = await customApi.listClusterCustomObject(
+          'metrics.k8s.io',
+          'v1beta1',
+          'pods'
+        );
+        const items = (response.body as any)?.items ?? [];
+        for (const item of items) {
+          const ns = item.metadata?.namespace as string | undefined;
+          const pod = item.metadata?.name as string | undefined;
+          if (!ns || !pod) continue;
+          let cpu = 0;
+          let mem = 0;
+          for (const c of item.containers ?? []) {
+            const cpuStr: string = c.usage?.cpu ?? '0';
+            const memStr: string = c.usage?.memory ?? '0';
+            if (cpuStr.endsWith('n')) cpu += parseInt(cpuStr, 10) / 1_000_000;
+            else if (cpuStr.endsWith('u')) cpu += parseInt(cpuStr, 10) / 1000;
+            else if (cpuStr.endsWith('m')) cpu += parseInt(cpuStr, 10);
+            else cpu += parseFloat(cpuStr) * 1000;
+            if (memStr.endsWith('Ki')) mem += parseInt(memStr, 10) * 1024;
+            else if (memStr.endsWith('Mi')) mem += parseInt(memStr, 10) * 1024 * 1024;
+            else if (memStr.endsWith('Gi')) mem += parseInt(memStr, 10) * 1024 * 1024 * 1024;
+            else mem += parseInt(memStr, 10);
+          }
+          entries.push([
+            ns,
+            `${ns}/${pod}`,
+            { cpuMilli: Math.round(cpu), memoryBytes: mem, namespace: ns, podName: pod }
+          ]);
         }
-        out.set(`${ns}/${pod}`, {
-          cpuMilli: Math.round(cpu),
-          memoryBytes: mem,
-          namespace: ns,
-          podName: pod
-        });
+      } catch (err) {
+        const m = err instanceof Error ? err.message : String(err);
+        console.error(`[K8s] getAllPodMetrics failed on cluster ${clusterId}:`, m);
       }
-    } catch (err) {
-      const m = err instanceof Error ? err.message : String(err);
-      console.error('[K8s] getAllPodMetrics failed:', m);
-    }
-    return out;
+      return entries;
+    });
   }
 
   async getPodMetrics(
@@ -3479,7 +3499,7 @@ export class K8sWorkloadService {
     labelSelector: string
   ): Promise<Map<string, { cpuUsage: number; memoryUsage: number }>> {
     try {
-      const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+      const customApi = (await this.kcFor(namespace)).makeApiClient(k8s.CustomObjectsApi);
       const response = await customApi.listNamespacedCustomObject(
         'metrics.k8s.io',
         'v1beta1',
@@ -3548,11 +3568,11 @@ export class K8sWorkloadService {
   async listNamespacePodsByApp(
     namespace: string
   ): Promise<Map<string, { pods: any[]; warnings: any[] }> | null> {
-    this.ensureKubeConfig();
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const result = new Map<string, { pods: any[]; warnings: any[] }>();
     try {
-      const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+      const coreApi = kc.makeApiClient(k8s.CoreV1Api);
       const podList = await coreApi.listNamespacedPod(cleanNamespace);
       for (const pod of podList.body.items) {
         const appLabel = pod.metadata?.labels?.app;
@@ -3597,9 +3617,8 @@ export class K8sWorkloadService {
   }
 
   async getDeploymentPods(deploymentName: string, namespace = 'midnight-staging') {
-    this.ensureKubeConfig();
-
     const cleanNamespace = String(namespace || 'midnight-staging').trim();
+    const kc = await this.kcFor(cleanNamespace);
     const cleanDeploymentName = String(deploymentName).trim();
 
     console.log(
@@ -3610,8 +3629,8 @@ export class K8sWorkloadService {
     );
 
     try {
-      const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-      const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+      const appsApi = kc.makeApiClient(k8s.AppsV1Api);
+      const coreApi = kc.makeApiClient(k8s.CoreV1Api);
 
       const k8sDeployment = await appsApi.readNamespacedDeployment(
         cleanDeploymentName,
@@ -3822,11 +3841,11 @@ export class K8sWorkloadService {
       { pods: { status: string; restartCount: number }[]; warnings: { message: string }[] }
     >
   > {
-    this.ensureKubeConfig();
     const cleanNamespace = String(namespace || '').trim();
+    const kc = await this.kcFor(cleanNamespace);
     if (!cleanNamespace) return new Map();
 
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
     const result = new Map<
       string,
       { pods: { status: string; restartCount: number }[]; warnings: { message: string }[] }
@@ -3886,12 +3905,11 @@ export class K8sWorkloadService {
     servicePorts: { port: number; targetPort: number; protocol: string }[],
     loginServer?: string | null
   ): Promise<void> {
-    this.ensureKubeConfig();
-    if (!this.kc) return;
+    const kc = await this.kcFor(namespace);
 
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
-    const networkingApi = this.kc.makeApiClient(k8s.NetworkingV1Api);
+    const appsApi = kc.makeApiClient(k8s.AppsV1Api);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
+    const networkingApi = kc.makeApiClient(k8s.NetworkingV1Api);
 
     const coordinationPorts = [443];
     if (loginServer) {
@@ -3939,7 +3957,7 @@ export class K8sWorkloadService {
     }
 
     // 3. Create RBAC (the Tailscale container needs to read/write its state secret)
-    const rbacApi = this.kc.makeApiClient(k8s.RbacAuthorizationV1Api);
+    const rbacApi = kc.makeApiClient(k8s.RbacAuthorizationV1Api);
     const roleBody: k8s.V1Role = {
       metadata: { name: tsDeployName, labels: orchardLabels },
       rules: tailscaleRoleRules(secretName)
@@ -4157,7 +4175,7 @@ export class K8sWorkloadService {
     // 7. Under Cilium, ipBlock rules can't select the apiserver (it has the
     //    reserved kube-apiserver identity), so the egress rule above is inert
     //    there: mirror it as a CiliumNetworkPolicy, same as allow-cnpg-apiserver.
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const customApi = kc.makeApiClient(k8s.CustomObjectsApi);
     const tsApiServerPolicy = {
       apiVersion: 'cilium.io/v2',
       kind: 'CiliumNetworkPolicy',
@@ -4219,14 +4237,13 @@ export class K8sWorkloadService {
   }
 
   async removeTailscaleSidecar(namespace: string, deploymentName: string): Promise<void> {
-    this.ensureKubeConfig();
-    if (!this.kc) return;
+    const kc = await this.kcFor(namespace);
 
-    const appsApi = this.kc.makeApiClient(k8s.AppsV1Api);
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
-    const rbacApi = this.kc.makeApiClient(k8s.RbacAuthorizationV1Api);
-    const networkingApi = this.kc.makeApiClient(k8s.NetworkingV1Api);
-    const customApi = this.kc.makeApiClient(k8s.CustomObjectsApi);
+    const appsApi = kc.makeApiClient(k8s.AppsV1Api);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
+    const rbacApi = kc.makeApiClient(k8s.RbacAuthorizationV1Api);
+    const networkingApi = kc.makeApiClient(k8s.NetworkingV1Api);
+    const customApi = kc.makeApiClient(k8s.CustomObjectsApi);
 
     const current = tailscaleNames(deploymentName);
     const legacy = legacyTailscaleNames(deploymentName);
@@ -4352,10 +4369,9 @@ export class K8sWorkloadService {
     namespace: string,
     deploymentName: string
   ): Promise<{ ip: string | null; dns: string | null }> {
-    this.ensureKubeConfig();
-    if (!this.kc) return { ip: null, dns: null };
+    const kc = await this.kcFor(namespace);
 
-    const coreApi = this.kc.makeApiClient(k8s.CoreV1Api);
+    const coreApi = kc.makeApiClient(k8s.CoreV1Api);
     const { body: podList } = await coreApi.listNamespacedPod(
       namespace,
       undefined,
@@ -4371,7 +4387,7 @@ export class K8sWorkloadService {
       return { ip: null, dns: null };
     }
 
-    const exec = new k8s.Exec(this.kc);
+    const exec = new k8s.Exec(kc);
     const podName = runningPod.metadata.name;
 
     return new Promise<{ ip: string | null; dns: string | null }>((resolve) => {

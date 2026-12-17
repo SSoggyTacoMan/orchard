@@ -24,6 +24,7 @@ import {
 } from '../src/kubernetes/resource-spec';
 import { AdminResourceLimitsController } from '../src/quotas/quotas.controller';
 import { QuotasService } from '../src/quotas/quotas.service';
+import { homeRegistry } from './support/home-registry';
 
 const MiB = 1024 * 1024;
 const noLimits: PodSizing = {
@@ -547,6 +548,11 @@ function workloadService() {
     }
   };
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.kubernetes = { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined };
   service.prisma = { project: { findFirst: async () => null } };
   return { service, patches };

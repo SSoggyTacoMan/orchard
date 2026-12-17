@@ -5,6 +5,7 @@ import {
   ROLLOUT_MIN_READY_SECONDS,
   rollingUpdateStrategy
 } from '../src/kubernetes/rollout-strategy';
+import { homeRegistry } from './support/home-registry';
 
 test('rolling updates keep every existing replica available while the replacement starts', () => {
   assert.deepEqual(rollingUpdateStrategy(), {
@@ -36,6 +37,11 @@ test('an image and its readiness probes land in one pod-template patch', async (
     }
   };
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.kubernetes = {
     kc: { makeApiClient: () => api },
     ensureKubeConfig: () => undefined
@@ -84,6 +90,11 @@ test('an exec probe patch removes every incompatible probe handler', async () =>
     }
   };
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.kubernetes = {
     kc: { makeApiClient: () => api },
     ensureKubeConfig: () => undefined
@@ -126,6 +137,11 @@ test('an image update preserves an intentional recreate strategy', async () => {
     }
   };
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.kubernetes = {
     kc: { makeApiClient: () => api },
     ensureKubeConfig: () => undefined

@@ -12,9 +12,10 @@ import {
   STDIN_FRAME_BYTES,
   scriptFailure
 } from '../src/kubernetes/pod-files.service';
+import { homeRegistry } from './support/home-registry';
 
 const kubernetes = { kc: {}, ensureKubeConfig() {} } as any;
-const service = () => new PodFilesService(kubernetes);
+const service = () => new PodFilesService(homeRegistry(kubernetes));
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const T = { namespace: 'ns', pod: 'pod', container: 'app' };
 const CAT = ['cat', '--', '/a'];

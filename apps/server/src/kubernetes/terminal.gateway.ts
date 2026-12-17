@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service';
 import { requestAuthStorage } from '../auth/request-context';
 import { resolveNamespaceScope } from '../projects/namespace-scope';
 import type { PtyHandle } from './pty';
-import { loadKubeConfigFromPathOrBase64 } from './kubeconfig';
+import { ClusterRegistryService } from './cluster-registry.service';
 import { ResizableOutput, isPodTarget, type PodExecTarget } from './exec-sessions';
 import { execRequestContext, execSessionEngine, type ExecRouteHooks } from './exec-session-engine';
 import { isValidPodName } from './pod-name';
@@ -26,6 +26,10 @@ function describeExecFailure(message: string): string {
     return 'That container is no longer running.';
   }
   return `Couldn't start a shell: ${message}`;
+}
+
+export function clusterDownMessage(clusterName: string): string {
+  return `Cluster ${clusterName.slice(0, 60)} is unreachable, try again once it is back.`;
 }
 
 export function shellCommand(sessionId: string): string[] {
@@ -108,33 +112,12 @@ export function podPty(
   };
 }
 
-function loadKubeConfig(): k8s.KubeConfig {
-  const kc = new k8s.KubeConfig();
-  const base64Value = process.env.KUBECONFIG_BASE64;
-  const configPath = process.env.KUBECONFIG_PATH || process.env.KUBECONFIG;
-  try {
-    if (base64Value) {
-      kc.loadFromString(Buffer.from(base64Value, 'base64').toString('utf-8'));
-    } else if (configPath) {
-      loadKubeConfigFromPathOrBase64(kc, configPath);
-    } else {
-      kc.loadFromDefault();
-    }
-  } catch (err) {
-    console.warn(
-      '[Terminal] kubeconfig unavailable: pod exec terminal disabled:',
-      (err as Error).message
-    );
-  }
-  return kc;
-}
-
 export function attachTerminalWebSocket(server: http.Server, app: INestApplication) {
   const prisma = app.get(PrismaService);
   const authz = app.get(AuthorizationService);
   const sessionsService = app.get(SessionsService);
   const audit = app.get(AuditService);
-  const kc = loadKubeConfig();
+  const clusters = app.get(ClusterRegistryService);
 
   const hooks: ExecRouteHooks = {
     route: /^\/apiv1\/pods\/([^/]+)\/exec$/,
@@ -162,6 +145,9 @@ export function attachTerminalWebSocket(server: http.Server, app: INestApplicati
       } catch {
         return { reject: 404, message: 'Not Found' };
       }
+      const clusterId = await clusters.clusterOf(namespace);
+      const kc = clusters.kc(clusterId);
+      if (!kc) return { reject: 503, message: clusterDownMessage(clusters.name(clusterId)) };
       const verdict = await checkPodExecable(
         async (ns, name) =>
           (await kc.makeApiClient(k8s.CoreV1Api).readNamespacedPod(name, ns)).body.metadata?.labels,
@@ -210,8 +196,11 @@ export function attachTerminalWebSocket(server: http.Server, app: INestApplicati
           })
       };
     },
-    open(target, sessionId, size) {
+    async open(target, sessionId, size) {
       if (!isPodTarget(target)) throw new Error('not a pod target');
+      const clusterId = await clusters.clusterOf(target.namespace);
+      const kc = clusters.kc(clusterId);
+      if (!kc) throw new Error(clusterDownMessage(clusters.name(clusterId)));
       return podPty(kc, target, shellCommand(sessionId), size);
     },
     proxyPath(target) {

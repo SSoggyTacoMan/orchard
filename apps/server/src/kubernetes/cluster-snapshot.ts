@@ -1,19 +1,9 @@
 import * as k8s from '@kubernetes/client-node';
 import { parseCpu, parseMemory } from './quantity';
 
-// A cluster-wide pod LIST is ~8MB and takes seconds on a real cluster, and a
-// single load of the usage page wants four of them plus three service LISTs:
-// /quota, /quota/me, and /quota/projects each need their own, and
-// /quota/projects needs two. They all want the same snapshot at the same instant.
-//
-// So: one snapshot, shared. Single-flight collapses the parallel burst into one
-// request, and a short TTL covers the SSE-driven refetches that follow.
-//
-// Deliberately a plain module rather than a Nest provider. KubernetesService
-// owns the KubeConfig and is also a caller, so a service here would close a
-// dependency cycle, and swc turns those into a TDZ crash at boot.
-
 const TTL_MS = Number(process.env.CLUSTER_SNAPSHOT_TTL_MS) || 10_000;
+
+const HOME = 'home';
 
 export interface PodSnapshot {
   nodeName: string | null;
@@ -32,11 +22,23 @@ interface Entry<T> {
   value: T;
 }
 
-let podCache: Entry<PodSnapshot[]> | null = null;
-let podInFlight: Promise<PodSnapshot[]> | null = null;
+interface ClusterCache {
+  pods: Entry<PodSnapshot[]> | null;
+  podsInFlight: Promise<PodSnapshot[]> | null;
+  services: Entry<Map<string, number>> | null;
+  servicesInFlight: Promise<Map<string, number>> | null;
+}
 
-let svcCache: Entry<Map<string, number>> | null = null;
-let svcInFlight: Promise<Map<string, number>> | null = null;
+const caches = new Map<string, ClusterCache>();
+
+function cacheFor(clusterId: string): ClusterCache {
+  let cache = caches.get(clusterId);
+  if (!cache) {
+    cache = { pods: null, podsInFlight: null, services: null, servicesInFlight: null };
+    caches.set(clusterId, cache);
+  }
+  return cache;
+}
 
 const fresh = <T>(e: Entry<T> | null): e is Entry<T> => !!e && Date.now() - e.at < TTL_MS;
 
@@ -46,9 +48,6 @@ function projectPod(pod: k8s.V1Pod): PodSnapshot {
   let cpuLimitMilli = 0;
   let memoryLimitBytes = 0;
   for (const c of pod.spec?.containers ?? []) {
-    // Requests are what the scheduler packs by; limits are what quota bills.
-    // CPU requests are a fraction of the limit, so the two diverge and callers
-    // pick whichever question they are asking.
     const req = c.resources?.requests ?? {};
     const lim = c.resources?.limits ?? {};
     if (req.cpu) cpuRequestMilli += parseCpu(String(req.cpu));
@@ -73,51 +72,51 @@ function projectPod(pod: k8s.V1Pod): PodSnapshot {
 
 export interface SnapshotRead {
   staleMs?: number;
+  clusterId?: string;
 }
 
 const usable = <T>(e: Entry<T> | null, opts: SnapshotRead): T | null =>
   e && opts.staleMs && Date.now() - e.at < opts.staleMs ? e.value : null;
 
-// Live pods only. Succeeded/Failed are finished work and bill nothing, and
-// dropping them here keeps every caller from re-deciding it.
 export async function clusterPods(
   kc: k8s.KubeConfig | null,
   opts: SnapshotRead = {}
 ): Promise<PodSnapshot[]> {
   if (!kc) return [];
-  const stale = usable(podCache, opts);
-  if (fresh(podCache)) return podCache.value;
+  const clusterId = opts.clusterId ?? HOME;
+  const cache = cacheFor(clusterId);
+  const stale = usable(cache.pods, opts);
+  if (fresh(cache.pods)) return cache.pods.value;
   if (stale) {
-    void refreshPods(kc);
+    void refreshPods(clusterId, kc);
     return stale;
   }
-  return refreshPods(kc);
+  return refreshPods(clusterId, kc);
 }
 
-function refreshPods(kc: k8s.KubeConfig): Promise<PodSnapshot[]> {
-  if (podInFlight) return podInFlight;
+function refreshPods(clusterId: string, kc: k8s.KubeConfig): Promise<PodSnapshot[]> {
+  const cache = cacheFor(clusterId);
+  if (cache.podsInFlight) return cache.podsInFlight;
 
-  podInFlight = (async () => {
+  cache.podsInFlight = (async () => {
     try {
       const api = kc.makeApiClient(k8s.CoreV1Api);
       const res = await api.listPodForAllNamespaces();
       const out = (res.body.items ?? [])
         .filter((p) => p.status?.phase !== 'Succeeded' && p.status?.phase !== 'Failed')
         .map(projectPod);
-      podCache = { at: Date.now(), value: out };
+      cache.pods = { at: Date.now(), value: out };
       return out;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error('[K8s] cluster pod snapshot failed:', message);
-      // Serve a stale snapshot rather than reporting zero usage, which would
-      // read as "you have your whole quota free" and let a deploy through.
-      return podCache?.value ?? [];
+      console.error(`[K8s] pod snapshot for cluster ${clusterId} failed:`, message);
+      return cache.pods?.value ?? [];
     } finally {
-      podInFlight = null;
+      cache.podsInFlight = null;
     }
   })();
 
-  return podInFlight;
+  return cache.podsInFlight;
 }
 
 export async function clusterServiceCounts(
@@ -125,19 +124,22 @@ export async function clusterServiceCounts(
   opts: SnapshotRead = {}
 ): Promise<Map<string, number>> {
   if (!kc) return new Map();
-  const stale = usable(svcCache, opts);
-  if (fresh(svcCache)) return svcCache.value;
+  const clusterId = opts.clusterId ?? HOME;
+  const cache = cacheFor(clusterId);
+  const stale = usable(cache.services, opts);
+  if (fresh(cache.services)) return cache.services.value;
   if (stale) {
-    void refreshServices(kc);
+    void refreshServices(clusterId, kc);
     return stale;
   }
-  return refreshServices(kc);
+  return refreshServices(clusterId, kc);
 }
 
-function refreshServices(kc: k8s.KubeConfig): Promise<Map<string, number>> {
-  if (svcInFlight) return svcInFlight;
+function refreshServices(clusterId: string, kc: k8s.KubeConfig): Promise<Map<string, number>> {
+  const cache = cacheFor(clusterId);
+  if (cache.servicesInFlight) return cache.servicesInFlight;
 
-  svcInFlight = (async () => {
+  cache.servicesInFlight = (async () => {
     try {
       const api = kc.makeApiClient(k8s.CoreV1Api);
       const res = await api.listServiceForAllNamespaces();
@@ -147,23 +149,24 @@ function refreshServices(kc: k8s.KubeConfig): Promise<Map<string, number>> {
         if (!ns) continue;
         counts.set(ns, (counts.get(ns) ?? 0) + 1);
       }
-      svcCache = { at: Date.now(), value: counts };
+      cache.services = { at: Date.now(), value: counts };
       return counts;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error('[K8s] cluster service snapshot failed:', message);
-      return svcCache?.value ?? new Map();
+      console.error(`[K8s] service snapshot for cluster ${clusterId} failed:`, message);
+      return cache.services?.value ?? new Map();
     } finally {
-      svcInFlight = null;
+      cache.servicesInFlight = null;
     }
   })();
 
-  return svcInFlight;
+  return cache.servicesInFlight;
 }
 
-// For tests and for anything that has just mutated the cluster and wants the
-// next read to reflect it.
-export function invalidateClusterSnapshot(): void {
-  podCache = null;
-  svcCache = null;
+export function invalidateClusterSnapshot(clusterId?: string): void {
+  if (clusterId === undefined) {
+    caches.clear();
+    return;
+  }
+  caches.delete(clusterId);
 }

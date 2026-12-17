@@ -5,6 +5,7 @@ import { K8sWorkloadService } from '../src/kubernetes/k8s-workload.service';
 import { JobsOrchestratorService } from '../src/jobs/jobs-orchestrator.service';
 import { buildGreenDeployment } from '../src/kubernetes/rollout-strategy';
 import * as trustedImages from '../src/kubernetes/trusted-images';
+import { homeRegistry } from './support/home-registry';
 
 const IMAGES = [
   'redis',
@@ -56,6 +57,11 @@ test('createDeployment applies the runtimeClass and hardened context to every im
         readNamespacedService: async () => ({ body: { spec: { ports: [] } } })
       };
       const service = Object.create(K8sWorkloadService.prototype) as any;
+      service.clusters = homeRegistry({
+        get kc() {
+          return service.kubernetes?.kc;
+        }
+      });
       service.kubernetes = { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined };
       await service.createDeployment({
         namespace: 'project',
@@ -81,6 +87,11 @@ test('changing the image later re-asserts the runtimeClass and hardened context'
         }
       };
       const service = Object.create(K8sWorkloadService.prototype) as any;
+      service.clusters = homeRegistry({
+        get kc() {
+          return service.kubernetes?.kc;
+        }
+      });
       service.kubernetes = { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined };
       service.prisma = { project: { findFirst: async () => null } };
       await service.updateDeploymentImage('web', 'project', image);

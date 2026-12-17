@@ -10,6 +10,7 @@ import {
   selectorPointsAt,
   slotSelector
 } from '../src/kubernetes/rollout-strategy';
+import { homeRegistry } from './support/home-registry';
 
 const NOW = Date.parse('2026-09-22T10:00:00.000Z');
 
@@ -189,6 +190,11 @@ test('blue/green renders as a rolling update on the object itself', () => {
 
 function fakeService(apps: Record<string, any>, core: Record<string, any> = {}) {
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.kubernetes = {
     kc: {
       makeApiClient: (kind: any) => (kind.name === 'AppsV1Api' ? apps : core)

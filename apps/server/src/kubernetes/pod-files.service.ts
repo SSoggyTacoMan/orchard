@@ -6,14 +6,13 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  ServiceUnavailableException,
   UnprocessableEntityException
 } from '@nestjs/common';
 import * as k8s from '@kubernetes/client-node';
 import { randomBytes } from 'node:crypto';
 import * as querystring from 'node:querystring';
 import { Readable, Writable } from 'node:stream';
-import { KubernetesService } from './kubernetes.service';
+import { ClusterRegistryService } from './cluster-registry.service';
 import {
   CONTENT_SCRIPT,
   DELETE_SCRIPT,
@@ -190,7 +189,7 @@ function tempName(): string {
 export class PodFilesService {
   private readonly logger = new Logger(PodFilesService.name);
 
-  constructor(private readonly kubernetes: KubernetesService) {}
+  constructor(private readonly clusters: ClusterRegistryService) {}
 
   async list(target: PodExecTarget, path: string): Promise<PodListing> {
     const result = await this.capture(target, sh(LIST_SCRIPT, path), {
@@ -331,7 +330,7 @@ export class PodFilesService {
     onStart?: () => void,
     okCodes: readonly number[] = [0]
   ): Promise<void> {
-    const kc = this.requireKubeConfig();
+    const kc = await this.clusters.kcFor(target.namespace);
     if (signal.aborted) return;
     const exec = new k8s.Exec(kc);
 
@@ -439,7 +438,7 @@ export class PodFilesService {
     length: number,
     signal: AbortSignal
   ): Promise<ExecResult> {
-    const kc = this.requireKubeConfig();
+    const kc = await this.clusters.kcFor(target.namespace);
     if (signal.aborted) throw uncertain(new BadRequestException('The upload was interrupted'));
     const handler = new k8s.Exec(kc).handler;
 
@@ -576,7 +575,7 @@ export class PodFilesService {
     cmd: string[],
     opts: { maxBytes?: number; truncate?: boolean } = {}
   ): Promise<ExecResult> {
-    const kc = this.requireKubeConfig();
+    const kc = await this.clusters.kcFor(target.namespace);
     const exec = new k8s.Exec(kc);
     const maxBytes = opts.maxBytes ?? CAPTURE_MAX_BYTES;
 
@@ -668,11 +667,5 @@ export class PodFilesService {
 
   private logConnectFailure(err: unknown) {
     this.logger.warn(`pod exec failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  private requireKubeConfig(): k8s.KubeConfig {
-    this.kubernetes.ensureKubeConfig();
-    if (!this.kubernetes.kc) throw new ServiceUnavailableException('Kubernetes API not available');
-    return this.kubernetes.kc;
   }
 }

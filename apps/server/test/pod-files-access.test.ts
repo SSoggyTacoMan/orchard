@@ -6,6 +6,7 @@ import { REQUIRED_SCOPE_KEY } from '../src/auth/decorators';
 import { PassThrough } from 'node:stream';
 import { KubernetesController } from '../src/kubernetes/kubernetes.controller';
 import { PodFilesService, scriptFailure } from '../src/kubernetes/pod-files.service';
+import { homeRegistry } from './support/home-registry';
 
 const PROJECT = '11111111-2222-4333-8444-555555555555';
 const STRANGER = '99999999-2222-4333-8444-555555555555';
@@ -130,7 +131,8 @@ function build() {
     authz,
     prisma,
     podFiles,
-    audit
+    audit,
+    homeRegistry({ kc: {} })
   );
   return { controller, calls, audits };
 }
@@ -541,7 +543,7 @@ test('failed and uncertain mutations are still audited', async () => {
     throw scriptFailure({ code: 1, stdout: Buffer.from('d'), stderr: 'rm: cannot remove' }, {});
   };
   await failure(() => controller.deletePodFile('web', req(EDITOR), NS, '/data/tree'));
-  const service = new PodFilesService({ kc: {}, ensureKubeConfig() {} } as any);
+  const service = new PodFilesService(homeRegistry({ kc: {} }));
   podFiles.writeFile = () =>
     service.execWithInput(
       { namespace: NS, pod: 'web', container: 'app' },

@@ -25,6 +25,7 @@ import { DeploymentsService } from '../src/projects/deployments.service';
 import { WorkloadConsumer } from '../src/engine/consumers/workload.consumer';
 import { DeploymentsController } from '../src/projects/projects.controller';
 import { K8sWorkloadService } from '../src/kubernetes/k8s-workload.service';
+import { homeRegistry } from './support/home-registry';
 
 const parseWarnings: string[] = [];
 const classes = parseDeviceClasses(
@@ -321,6 +322,11 @@ function gpuWorkload() {
     }
   };
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.kubernetes = { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined };
   service.logger = { warn: () => undefined };
   service.prisma = {
@@ -431,6 +437,11 @@ test(
       }
     );
     const service = Object.create(K8sWorkloadService.prototype) as any;
+    service.clusters = homeRegistry({
+      get kc() {
+        return service.kubernetes?.kc;
+      }
+    });
     service.kubernetes = { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined };
     service.logger = { warn: () => undefined };
     service.upsertEnvSecret = async () => undefined;
@@ -880,6 +891,11 @@ function attachWorkload(options: {
     }
   };
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.kubernetes = { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined };
   service.logger = { warn: () => undefined };
   return { service, patches };

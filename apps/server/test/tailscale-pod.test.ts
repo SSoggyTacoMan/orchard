@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { K8sWorkloadService } from '../src/kubernetes/k8s-workload.service';
 import { KubernetesService } from '../src/kubernetes/kubernetes.service';
+import { homeRegistry } from './support/home-registry';
 
 type Call = { method: string; args: any[] };
 
@@ -43,7 +44,7 @@ async function proxyObjects(env: Record<string, string | undefined>, loginServer
     const calls: Call[] = [];
     const kube: any = new (KubernetesService as any)({});
     kube.kc = fakeKc(calls);
-    const svc = new (K8sWorkloadService as any)({}, kube, {}, {});
+    const svc = new (K8sWorkloadService as any)({}, kube, {}, {}, homeRegistry(kube));
     await svc.addTailscaleSidecar(
       'ns',
       'app',

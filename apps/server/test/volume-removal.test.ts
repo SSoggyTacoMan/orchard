@@ -4,6 +4,7 @@ import * as k8s from '@kubernetes/client-node';
 import { K8sWorkloadService } from '../src/kubernetes/k8s-workload.service';
 import { MANAGED_VOLUMES_ANNOTATION } from '../src/kubernetes/volume-patch';
 import { blueGreenBlocker, rollingUpdateStrategy } from '../src/kubernetes/rollout-strategy';
+import { homeRegistry } from './support/home-registry';
 
 const managed = { name: 'data', persistentVolumeClaim: { claimName: 'demo-data' } };
 const cache = { name: 'cache', emptyDir: {} };
@@ -126,6 +127,7 @@ function cluster(initial = deployment(), claimOwner: string | null = 'orchard') 
     } as any,
     {} as any
   );
+  (service as any).clusters = homeRegistry((service as any).kubernetes);
   return { state, service };
 }
 
@@ -321,6 +323,7 @@ test('the drift check reads the mirror and never the apiserver', async () => {
     } as any,
     {} as any
   );
+  (service as any).clusters = homeRegistry((service as any).kubernetes);
   assert.equal(
     await service.getDeploymentVolumeSignature('demo', 'project'),
     K8sWorkloadService.volumeSignature([

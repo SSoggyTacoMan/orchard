@@ -130,7 +130,9 @@ test('stale detection: deadline, finished, deleted database', () => {
   assert.equal(isStalePsqlPod({ metadata: { labels: {} } }, now, live, 600), false);
 });
 
-function harness(opts: { canEdit?: boolean; scopeProject?: string; mode?: string } = {}) {
+function harness(
+  opts: { canEdit?: boolean; scopeProject?: string; mode?: string; podCluster?: string } = {}
+) {
   const pods = new Map<string, any>();
   const secrets = new Map<string, any>();
   const calls: string[] = [];
@@ -195,7 +197,10 @@ function harness(opts: { canEdit?: boolean; scopeProject?: string; mode?: string
   const audits: any[] = [];
   const svc = new (class extends DatabaseShellService {
     protected cluster() {
-      return port;
+      return port as any;
+    }
+    protected sweepTargets() {
+      return [{ clusterId: 'home', port }];
     }
     protected delay() {
       return Promise.resolve();
@@ -204,7 +209,7 @@ function harness(opts: { canEdit?: boolean; scopeProject?: string; mode?: string
     prisma,
     access as any,
     databases,
-    { kc: {} } as any,
+    { clusterOf: async () => opts.podCluster ?? 'home' } as any,
     {
       log: async (a: any) => {
         audits.push(a);
@@ -303,4 +308,14 @@ test('sweep removes stale pods', async () => {
   stale.metadata.namespace = 'tenant-a';
   assert.equal(await h.svc.sweep(), 1);
   assert.equal(h.pods.size, 0);
+});
+
+test('sweep leaves pods in namespaces another cluster owns', async () => {
+  const h = harness({ podCluster: 'fra' });
+  await h.svc.open('db1', 'clerk');
+  const stale = [...h.pods.values()][0];
+  stale.metadata.creationTimestamp = new Date(Date.now() - 10 * 3600_000);
+  stale.metadata.namespace = 'tenant-a';
+  assert.equal(await h.svc.sweep(), 0);
+  assert.equal(h.pods.size, 1);
 });

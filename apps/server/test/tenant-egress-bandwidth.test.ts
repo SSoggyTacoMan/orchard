@@ -8,6 +8,7 @@ import {
   tenantEgressBandwidth,
   tenantPodAnnotations
 } from '../src/kubernetes/trusted-images';
+import { homeRegistry } from './support/home-registry';
 
 const withBandwidth = async (value: string | undefined, fn: () => Promise<void> | void) => {
   const prev = process.env.TENANT_EGRESS_BANDWIDTH;
@@ -50,6 +51,11 @@ function workload() {
     }
   };
   const service = Object.create(K8sWorkloadService.prototype) as any;
+  service.clusters = homeRegistry({
+    get kc() {
+      return service.kubernetes?.kc;
+    }
+  });
   service.kubernetes = { kc: { makeApiClient: () => api }, ensureKubeConfig: () => undefined };
   service.prisma = { project: { findFirst: async () => null } };
   return { service, created: () => created, patched: () => patched };
