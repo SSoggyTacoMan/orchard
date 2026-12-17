@@ -69,6 +69,7 @@ overrides:
   qs: ^6.16.1
   request>tough-cookie: ^4.1.4
   rollup: ^4.63.1
+  semver@7: ^7.8.6
   tar: ^8.0.0
   terser: ^5.51.3
   uuid@13: ^13.0.2

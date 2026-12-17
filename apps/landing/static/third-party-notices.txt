@@ -14795,10 +14795,10 @@ Copyright (c) 2021 Sam Lee-Lindsay
 The rest of LICENSE.md is word for word the text printed under @astrojs/starlight 0.43.1.
 
 ================================================================================
-semver 7.8.5
+semver 7.8.6
 Ships in: API server
 Project: https://github.com/npm/node-semver
-Source for this version: https://registry.npmjs.org/semver/-/semver-7.8.5.tgz
+Source for this version: https://registry.npmjs.org/semver/-/semver-7.8.6.tgz
 License: ISC
 
 Copyright (c) Isaac Z. Schlueter and Contributors
