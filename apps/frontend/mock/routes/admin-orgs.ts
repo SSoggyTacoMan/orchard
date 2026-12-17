@@ -1,6 +1,7 @@
 import { freshId, uid } from '../ids.ts';
 import type { MockContext } from '../plugin.ts';
 import { notFound, reply, type Router } from '../router.ts';
+import { HOME, adminClusterRoutes, seedClusters, visibleClusters } from './admin-clusters.ts';
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -14,6 +15,7 @@ interface AdminOrg {
 	description: string | null;
 	avatarUrl: string | null;
 	plan: string | null;
+	clusterId: string;
 	createdAt: string;
 	creator: {
 		id: string;
@@ -62,6 +64,7 @@ interface Assignment {
 interface AdminNode {
 	id: string;
 	name: string;
+	clusterId: string;
 	schedulable: boolean;
 	notes: string | null;
 	cpuCapacity: string | null;
@@ -77,6 +80,7 @@ interface NodePool {
 	name: string;
 	slug: string;
 	description: string | null;
+	clusterId: string | null;
 	nodeSelector: unknown[];
 	tolerations: unknown[];
 	affinityMode: 'required' | 'preferred';
@@ -117,11 +121,13 @@ const STANDARD_LABELS = (name: string, zone: string) => ({
 });
 
 export function adminOrgRoutes(r: Router, { store }: MockContext) {
-	const scenario: Record<'organizations' | 'nodes' | 'pools', Scenario> = {
+	const scenario: Record<'organizations' | 'nodes' | 'pools' | 'clusters', Scenario> = {
 		organizations: 'ok',
 		nodes: 'ok',
-		pools: 'ok'
+		pools: 'ok',
+		clusters: 'ok'
 	};
+	const clusters = seedClusters();
 
 	const failure = () => reply(500, { statusCode: 500, message: 'Internal server error' });
 	const toUser = (u: (typeof store.state.users)[number]) => ({
@@ -141,6 +147,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 			description: o.description,
 			avatarUrl: o.avatarUrl,
 			plan: o.plan,
+			clusterId: HOME,
 			createdAt: o.createdAt,
 			creator: toUser(creator),
 			_count: {
@@ -155,6 +162,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 			description,
 			avatarUrl: null,
 			plan,
+			clusterId: i % 6 === 2 ? 'fra' : i % 11 === 7 ? 'sjc' : HOME,
 			createdAt: new Date(Date.now() - (i + 2) * 11 * 86_400_000).toISOString(),
 			creator: i % 5 === 3 ? null : toUser(rest[i % rest.length] ?? creator),
 			_count: { members, projects }
@@ -236,8 +244,13 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 		quotaOf(oldest.id).quotaGroupId = group;
 	}
 
+	const environmentsOf = (orgId: string) => {
+		const org = orgs.find((o) => o.id === orgId);
+		return org ? org._count.projects : 0;
+	};
+
 	r.post('/__mock/admin/scenario', ({ body }) => {
-		for (const key of ['organizations', 'nodes', 'pools'] as const) {
+		for (const key of ['organizations', 'nodes', 'pools', 'clusters'] as const) {
 			if (body?.[key]) scenario[key] = body[key];
 		}
 		return scenario;
@@ -279,6 +292,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 			description: body.description ?? null,
 			avatarUrl: body.avatarUrl ?? null,
 			plan: body.plan ?? null,
+			clusterId: clusters.find((c) => c.isDefault)?.id ?? HOME,
 			createdAt: new Date().toISOString(),
 			creator: owner ? toUser(owner) : null,
 			_count: { members: owner ? 1 : 0, projects: 0 }
@@ -293,6 +307,22 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 	r.patch('/admin/organizations/:id', ({ params, body }) => {
 		const org = orgs.find((o) => o.id === params.id);
 		if (!org) return notFound('Organization not found');
+		if (body?.clusterId !== undefined && body.clusterId !== org.clusterId) {
+			const target = clusters.find((c) => c.id === body.clusterId);
+			if (!target) return reply(400, { statusCode: 400, message: 'Unknown cluster' });
+			if (target.status !== 'ready') {
+				return reply(400, { statusCode: 400, message: `${target.name} is ${target.status}.` });
+			}
+			const envs = environmentsOf(org.id);
+			if (envs > 0) {
+				const here = clusters.find((c) => c.id === org.clusterId)?.name ?? org.clusterId;
+				return reply(409, {
+					statusCode: 409,
+					message: `${org.name} has ${envs} ${envs === 1 ? 'environment' : 'environments'} on ${here}. Moving an organization with environments isn't supported yet.`
+				});
+			}
+			org.clusterId = target.id;
+		}
 		if (body?.name !== undefined) org.name = body.name;
 		if (body?.description !== undefined) org.description = body.description;
 		return org;
@@ -367,6 +397,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 		{
 			id: uid('node:barn'),
 			name: 'barn',
+			clusterId: HOME,
 			schedulable: true,
 			notes: null,
 			cpuCapacity: '32',
@@ -382,6 +413,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 		{
 			id: uid('node:house'),
 			name: 'house',
+			clusterId: HOME,
 			schedulable: true,
 			notes: null,
 			cpuCapacity: '48',
@@ -398,6 +430,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 		{
 			id: uid('node:shed'),
 			name: 'shed',
+			clusterId: HOME,
 			schedulable: true,
 			notes: null,
 			cpuCapacity: '8000m',
@@ -410,6 +443,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 		{
 			id: uid('node:orchard-worker-gpu-fsn1-a1b2c3'),
 			name: 'orchard-worker-gpu-fsn1-a1b2c3',
+			clusterId: HOME,
 			schedulable: false,
 			notes: 'Waiting on a drive swap',
 			cpuCapacity: '16',
@@ -428,6 +462,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 		{
 			id: uid('node:unmeasured'),
 			name: 'loft',
+			clusterId: HOME,
 			schedulable: true,
 			notes: null,
 			cpuCapacity: null,
@@ -438,6 +473,26 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 			usage: { cpuMilli: 250, memoryBytes: 512 * MIB, pods: 2 }
 		}
 	];
+
+	nodes.push(
+		...['fra-worker-1', 'fra-worker-2', 'fra-worker-3'].map((name, i) => ({
+			id: uid(`node:${name}`),
+			name,
+			clusterId: 'fra',
+			schedulable: true,
+			notes: null,
+			cpuCapacity: '16',
+			memoryCapacity: '65901536Ki',
+			labels: STANDARD_LABELS(name, `fra1-az${i + 1}`),
+			taints: [],
+			lastSeenAt: seen(),
+			usage: { cpuMilli: 3_200 + i * 1_900, memoryBytes: (11 + i * 6) * GIB, pods: 18 + i * 9 }
+		}))
+	);
+	const visibleNodes = () => {
+		const ids = new Set(visibleClusters(clusters, scenario.clusters).map((c) => c.id));
+		return nodes.filter((n) => ids.has(n.clusterId));
+	};
 
 	const assignments: Assignment[] = [
 		{
@@ -496,7 +551,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 
 	r.get('/admin/nodes', () => {
 		if (scenario.nodes === 'error') return failure();
-		return scenario.nodes === 'empty' ? [] : nodes.map(nodeRow);
+		return scenario.nodes === 'empty' ? [] : visibleNodes().map(nodeRow);
 	});
 
 	r.post('/admin/nodes/sync', () => {
@@ -574,6 +629,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 			name: 'Builders',
 			slug: 'builders',
 			description: 'Fast disks for image builds',
+			clusterId: HOME,
 			nodeSelector: [{ key: 'orchard.io/pool', operator: 'In', values: ['builders'] }],
 			tolerations: [
 				{ key: 'orchard.io/pool', operator: 'Equal', value: 'builders', effect: 'NoSchedule' }
@@ -587,6 +643,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 			name: 'Background',
 			slug: 'background',
 			description: null,
+			clusterId: null,
 			nodeSelector: [{ key: 'orchard.io/pool', operator: 'In', values: ['general'] }],
 			tolerations: [],
 			affinityMode: 'preferred',
@@ -598,6 +655,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 			name: 'GPU',
 			slug: 'gpu',
 			description: 'Nodes with an NVIDIA card',
+			clusterId: HOME,
 			nodeSelector: [
 				{ key: 'orchard.io/pool', operator: 'In', values: ['gpu'] },
 				{ key: 'nvidia.com/gpu.present', operator: 'Exists' }
@@ -631,6 +689,7 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 			name: body.name,
 			slug,
 			description: body.description ?? null,
+			clusterId: body.clusterId ?? null,
 			nodeSelector: body.nodeSelector ?? [],
 			tolerations: body.tolerations ?? [],
 			affinityMode: body.affinityMode ?? 'preferred',
@@ -674,5 +733,12 @@ export function adminOrgRoutes(r: Router, { store }: MockContext) {
 	r.patch('/admin/instance-settings/userspace-scheduling', ({ body }) => {
 		scheduling.dbValue = !!body?.enabled;
 		return schedulingView();
+	});
+
+	adminClusterRoutes(r, clusters, {
+		scenario: () => scenario.clusters,
+		orgs,
+		nodes,
+		environments: environmentsOf
 	});
 }

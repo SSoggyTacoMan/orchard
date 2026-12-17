@@ -25,6 +25,9 @@
 	} from '$lib/components/ui';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import UserspaceSchedulingToggle from './UserspaceSchedulingToggle.svelte';
+	import { clusterName, type ClusterView } from './clusters';
+
+	let { clusters = [], cluster = '' }: { clusters?: ClusterView[]; cluster?: string } = $props();
 
 	interface SelectorExpr {
 		id: number;
@@ -44,6 +47,7 @@
 		name: string;
 		slug: string;
 		description: string | null;
+		clusterId?: string | null;
 		nodeSelector: Array<{ key: string; operator: string; values?: string[] }>;
 		tolerations: Array<{ key?: string; operator?: string; value?: string; effect?: string }>;
 		affinityMode: 'required' | 'preferred';
@@ -80,13 +84,23 @@
 	let fDescription = $state('');
 	let fAffinityMode = $state<'required' | 'preferred'>('preferred');
 	let fUserSelectable = $state(false);
+	let fClusterId = $state('');
 	let fSelectors = $state<SelectorExpr[]>([]);
 	let fTolerations = $state<TolerationRow[]>([]);
 
 	let nextRowId = 0;
 
+	const multiCluster = $derived(clusters.length > 1);
+	const shownPools = $derived(
+		cluster ? pools.filter((p) => !p.clusterId || p.clusterId === cluster) : pools
+	);
+	const clusterOptions = $derived([
+		{ value: '', label: 'Any cluster' },
+		...clusters.map((c) => ({ value: c.id, label: c.name, description: c.id }))
+	]);
+
 	const view = $derived(
-		loading ? 'loading' : loadError ? 'error' : pools.length === 0 ? 'empty' : 'rows'
+		loading ? 'loading' : loadError ? 'error' : shownPools.length === 0 ? 'empty' : 'rows'
 	);
 
 	const removeSummary = $derived.by(() => {
@@ -110,7 +124,13 @@
 			plural((pool.tolerations ?? []).length, 'toleration'),
 			plural(workloads(pool), 'workload')
 		].join(' · ');
-		return pool.description ? `${pool.description} · ${counts}` : counts;
+		const where = multiCluster
+			? pool.clusterId
+				? clusterName(clusters, pool.clusterId)
+				: 'Any cluster'
+			: null;
+		const detail = where ? `${where} · ${counts}` : counts;
+		return pool.description ? `${pool.description} · ${detail}` : detail;
 	}
 
 	function blankSelector(): SelectorExpr {
@@ -147,6 +167,7 @@
 		fDescription = '';
 		fAffinityMode = 'preferred';
 		fUserSelectable = false;
+		fClusterId = cluster;
 		fSelectors = [blankSelector()];
 		fTolerations = [];
 		modalOpen = true;
@@ -158,6 +179,7 @@
 		fDescription = pool.description ?? '';
 		fAffinityMode = pool.affinityMode;
 		fUserSelectable = pool.userSelectable;
+		fClusterId = pool.clusterId ?? '';
 		fSelectors = (pool.nodeSelector ?? []).map((s) => ({
 			id: ++nextRowId,
 			key: s.key,
@@ -223,7 +245,8 @@
 			affinityMode: fAffinityMode,
 			userSelectable: fUserSelectable,
 			nodeSelector,
-			tolerations
+			tolerations,
+			...(multiCluster ? { clusterId: fClusterId || null } : {})
 		};
 	}
 
@@ -304,7 +327,7 @@
 			</EmptyState>
 		{:else}
 			<List inset={false} label="Node pools">
-				{#each pools as pool (pool.id)}
+				{#each shownPools as pool (pool.id)}
 					<ListRow flush pinned presence title={pool.name} subtitle={poolDetail(pool)}>
 						{#snippet titleSuffix()}
 							<Badge>{pool.affinityMode === 'required' ? 'Required' : 'Preferred'}</Badge>
@@ -347,6 +370,11 @@
 				/>
 			</Field>
 		</FieldGrid>
+		{#if multiCluster}
+			<Field label="Cluster" for="pool-cluster">
+				<Dropdown id="pool-cluster" size="lg" bind:value={fClusterId} options={clusterOptions} />
+			</Field>
+		{/if}
 		<Field label="Affinity">
 			<SegmentedControl
 				label="Affinity"

@@ -22,10 +22,17 @@ export {
 	edgePathStatus,
 	edgeHealthStatus,
 	edgeRulesStatus,
+	clusterStatus,
 	statusMeta,
 	RUN_STATUS_LABELS
 } from './status';
-export type { StatusKind, StatusMeta, BuildRunStatus, PreviewDeployStatus } from './status';
+export type {
+	StatusKind,
+	StatusMeta,
+	BuildRunStatus,
+	PreviewDeployStatus,
+	ClusterStatus
+} from './status';
 export { default as EmptyState } from './EmptyState.svelte';
 export { default as SectionCard } from './SectionCard.svelte';
 export { default as Alert } from './Alert.svelte';

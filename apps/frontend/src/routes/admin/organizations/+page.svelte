@@ -43,6 +43,9 @@
 	import type { TableColumn } from '$lib/components/ui/Table.svelte';
 	import Metric from '$lib/components/ui/Metric.svelte';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
+	import MessageLines from '$lib/components/admin/MessageLines.svelte';
+	import { loadClusterList } from '$lib/components/admin/clusters-api';
+	import { clusterName, errorLines, type ClusterView } from '$lib/components/admin/clusters';
 
 	interface OrgItem {
 		id: string;
@@ -51,6 +54,7 @@
 		description?: string | null;
 		avatarUrl?: string | null;
 		plan?: string | null;
+		clusterId?: string | null;
 		createdAt: string;
 		creator?: {
 			id: string;
@@ -67,8 +71,9 @@
 
 	type CapId = 'cpu' | 'memory' | 'pods' | 'services' | 'projects' | 'environments' | 'deployments';
 
-	const COLUMNS: TableColumn<OrgItem>[] = [
+	const BASE_COLUMNS: TableColumn<OrgItem>[] = [
 		{ id: 'organization', label: 'Organization', width: 'minmax(14rem, 1fr)' },
+		{ id: 'cluster', label: 'Cluster', width: 'minmax(5rem, 8rem)' },
 		{ id: 'members', label: 'Members', numeric: true },
 		{ id: 'projects', label: 'Projects', numeric: true },
 		{ id: 'creator', label: 'Creator', width: 'minmax(5rem, 9rem)' },
@@ -122,7 +127,23 @@
 	let editingOrg = $state<OrgItem | null>(null);
 	let editName = $state('');
 	let editDescription = $state('');
+	let editClusterId = $state('');
+	let editFailure = $state<string[] | null>(null);
 	let saving = $state(false);
+
+	let clusters = $state<ClusterView[]>([]);
+	const multiCluster = $derived(clusters.length > 1);
+	const COLUMNS = $derived(
+		multiCluster ? BASE_COLUMNS : BASE_COLUMNS.filter((c) => c.id !== 'cluster')
+	);
+	const clusterOptions = $derived(
+		clusters.map((c) => ({
+			value: c.id,
+			label: c.name,
+			description: c.id,
+			disabled: c.status !== 'ready' && c.id !== editingOrg?.clusterId
+		}))
+	);
 
 	let deleteOpen = $state(false);
 	let deletingOrg = $state<OrgItem | null>(null);
@@ -546,6 +567,8 @@
 		editingOrg = org;
 		editName = org.name;
 		editDescription = org.description || '';
+		editClusterId = org.clusterId ?? '';
+		editFailure = null;
 		editOpen = true;
 	}
 
@@ -556,15 +579,24 @@
 	async function saveOrg() {
 		if (!editingOrg) return;
 		saving = true;
+		editFailure = null;
 		try {
+			const body: Record<string, unknown> = { name: editName, description: editDescription };
+			if (multiCluster && editClusterId && editClusterId !== editingOrg.clusterId) {
+				body.clusterId = editClusterId;
+			}
 			const response = await apiFetch(`/apiv1/admin/organizations/${editingOrg.id}`, {
 				method: 'PATCH',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ name: editName, description: editDescription })
+				body: JSON.stringify(body)
 			});
 			if (!response.ok) {
-				const data = await response.json();
-				throw new Error(data.message || "Couldn't update organization");
+				const data = await response.json().catch(() => null);
+				if (response.status === 409) {
+					editFailure = errorLines(data, "Couldn't move the organization");
+					return;
+				}
+				throw new Error(data?.message || "Couldn't update organization");
 			}
 			toasts.add({ title: 'Organization updated', color: 'success' });
 			closeEdit();
@@ -609,6 +641,7 @@
 	onMount(() => {
 		instanceFeatures.load().catch(() => undefined);
 		fetchOrganizations();
+		loadClusterList().then((list) => (clusters = list));
 	});
 </script>
 
@@ -721,6 +754,9 @@
 								/>
 							{/snippet}
 						</ItemLabel>
+					{:else if col.id === 'cluster'}
+						{@const name = clusterName(clusters, org.clusterId)}
+						<span class="cell-text" title={name}>{name}</span>
 					{:else if col.id === 'members'}
 						{org._count.members.toLocaleString()}
 					{:else if col.id === 'projects'}
@@ -818,6 +854,22 @@
 		<Field label="Description" for="edit-org-description">
 			<Textarea id="edit-org-description" bind:value={editDescription} rows={3} />
 		</Field>
+		{#if multiCluster}
+			<Field label="Cluster" for="edit-org-cluster">
+				<Dropdown
+					id="edit-org-cluster"
+					size="lg"
+					bind:value={editClusterId}
+					options={clusterOptions}
+					onchange={() => (editFailure = null)}
+				/>
+			</Field>
+			{#if editFailure}
+				<Alert tone="error" title="Couldn't move {editingOrg?.name ?? 'this organization'}">
+					<MessageLines lines={editFailure} />
+				</Alert>
+			{/if}
+		{/if}
 	</div>
 	{#snippet footer()}
 		<Button variant="ghost" onclick={closeEdit}>Cancel</Button>

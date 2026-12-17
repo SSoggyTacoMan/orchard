@@ -302,3 +302,22 @@ export function edgeRulesStatus(state: EdgeRulesState): StatusMeta {
 			return meta('neutral', 'Off');
 	}
 }
+
+export type ClusterStatus = 'connecting' | 'ready' | 'unreachable' | 'mismatch' | 'disabled';
+
+export function clusterStatus(status: ClusterStatus | null | undefined): StatusMeta {
+	switch (status) {
+		case 'ready':
+			return meta('success', 'Ready');
+		case 'connecting':
+			return meta('progress', 'Connecting', true);
+		case 'unreachable':
+			return meta('error', 'Unreachable');
+		case 'mismatch':
+			return meta('error', 'Wrong cluster');
+		case 'disabled':
+			return meta('neutral', 'Disabled');
+		default:
+			return meta('neutral', 'Unknown');
+	}
+}

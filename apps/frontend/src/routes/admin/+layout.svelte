@@ -40,6 +40,7 @@
 				railItem('/admin/instance', 'Configuration'),
 				railItem('/admin/networking', 'Networking'),
 				railItem('/admin/limits', 'Limits'),
+				railItem('/admin/clusters', 'Clusters'),
 				railItem('/admin/nodes', 'Nodes'),
 				railItem('/admin/usage', 'Usage'),
 				railItem('/admin/grafts', 'Grafts')
@@ -72,6 +73,12 @@
 			)
 			.sort((a, b) => b.href.length - a.href.length)[0]
 	);
+
+	const nested = $derived.by(() => {
+		if (!active || active.href === '/admin') return null;
+		const rest = $page.url.pathname.slice(active.href.length).replace(/^\/+|\/+$/g, '');
+		return rest ? decodeURIComponent(rest.split('/')[0]) : null;
+	});
 </script>
 
 {#if $isSuperAdmin}
@@ -79,7 +86,9 @@
 		crumbs={[
 			{ label: 'Home', href: '/' },
 			{ label: 'Instance admin', href: '/admin' },
-			{ label: active?.label ?? 'Overview' }
+			...(nested && active
+				? [{ label: active.label, href: active.href }, { label: nested }]
+				: [{ label: active?.label ?? 'Overview' }])
 		]}
 		{groups}
 		activeId={active?.id ?? '/admin'}

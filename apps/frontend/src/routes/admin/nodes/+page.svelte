@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/stores';
 	import { Plus, RefreshCw, Server, Trash2, X } from 'lucide-svelte';
 	import { apiFetch, toasts } from '$lib/stores';
 	import { formatCpuMilli, formatMemoryBytes } from '$lib/quantity';
@@ -36,6 +38,8 @@
 	import CapacityList, { capacityTone } from '$lib/components/ui/CapacityList.svelte';
 	import ConfirmModal from '$lib/components/ConfirmModal.svelte';
 	import NodePoolsPanel from '$lib/components/admin/NodePoolsPanel.svelte';
+	import { loadClusterList } from '$lib/components/admin/clusters-api';
+	import { clusterName, type ClusterView } from '$lib/components/admin/clusters';
 
 	interface Taint {
 		key: string;
@@ -53,6 +57,7 @@
 	interface NodeItem {
 		id: string;
 		name: string;
+		clusterId?: string | null;
 		schedulable: boolean;
 		notes: string | null;
 		cpuCapacity: string | null;
@@ -86,8 +91,9 @@
 		avatarUrl?: string;
 	}
 
-	const COLUMNS: TableColumn<NodeItem>[] = [
+	const BASE_COLUMNS: TableColumn<NodeItem>[] = [
 		{ id: 'name', label: 'Name', width: 'minmax(6.5rem, 1fr)' },
+		{ id: 'cluster', label: 'Cluster', width: 'minmax(4.5rem, 7rem)' },
 		{ id: 'status', label: 'Status', width: '7rem' },
 		{ id: 'cpu', label: 'CPU requested', width: '9rem' },
 		{ id: 'memory', label: 'Memory requested', width: '10rem' },
@@ -131,6 +137,30 @@
 	let loadError = $state<string | null>(null);
 	let syncing = $state(false);
 	let orgs = $state<OrgLite[]>([]);
+	let clusters = $state<ClusterView[]>([]);
+
+	const multiCluster = $derived(clusters.length > 1);
+	const clusterFilter = $derived.by(() => {
+		const id = $page.url.searchParams.get('cluster') ?? '';
+		return multiCluster && clusters.some((c) => c.id === id) ? id : '';
+	});
+	const COLUMNS = $derived(
+		multiCluster && !clusterFilter ? BASE_COLUMNS : BASE_COLUMNS.filter((c) => c.id !== 'cluster')
+	);
+	const clusterOptions = $derived([
+		{ value: '', label: 'All clusters' },
+		...clusters.map((c) => ({ value: c.id, label: c.name }))
+	]);
+	const shownNodes = $derived(
+		clusterFilter ? nodes.filter((n) => n.clusterId === clusterFilter) : nodes
+	);
+
+	function setClusterFilter(id: string) {
+		const url = new URL($page.url);
+		if (id) url.searchParams.set('cluster', id);
+		else url.searchParams.delete('cluster');
+		goto(url.pathname + url.search, { keepFocus: true, noScroll: true, replaceState: true });
+	}
 
 	let sheetOpen = $state(false);
 	let sheetName = $state('');
@@ -164,8 +194,8 @@
 
 	const nodesSummary = $derived.by(() => {
 		if (view !== 'rows') return undefined;
-		const cordoned = nodes.filter((n) => !n.schedulable).length;
-		const count = `${nodes.length} node${nodes.length === 1 ? '' : 's'}`;
+		const cordoned = shownNodes.filter((n) => !n.schedulable).length;
+		const count = `${shownNodes.length} node${shownNodes.length === 1 ? '' : 's'}`;
 		return cordoned ? `${count}, ${cordoned} cordoned` : count;
 	});
 
@@ -473,6 +503,7 @@
 	onMount(() => {
 		loadNodes();
 		loadOrgs();
+		loadClusterList().then((list) => (clusters = list));
 	});
 </script>
 
@@ -505,6 +536,16 @@
 <SectionCard title="Nodes" description={nodesSummary} flush>
 	{#snippet actions()}
 		{#if view === 'rows'}
+			{#if multiCluster}
+				<Dropdown
+					size="sm"
+					shape="capsule"
+					value={clusterFilter}
+					options={clusterOptions}
+					ariaLabel="Cluster"
+					onchange={setClusterFilter}
+				/>
+			{/if}
 			<Button size="sm" icon={RefreshCw} loading={syncing} onclick={syncNow}>Sync nodes</Button>
 		{/if}
 	{/snippet}
@@ -537,8 +578,9 @@
 		{:else}
 			<Table
 				columns={COLUMNS}
-				rows={nodes}
+				rows={shownNodes}
 				rowKey={(node) => node.id}
+				emptyText="No nodes on this cluster"
 				onRowClick={openNode}
 				rowLabel={(node) => `Open ${node.name}`}
 				inset={false}
@@ -547,6 +589,9 @@
 				{#snippet cell(node, col)}
 					{#if col.id === 'name'}
 						<ItemLabel title={node.name} detail={nodeDetailLine(node)} />
+					{:else if col.id === 'cluster'}
+						{@const name = clusterName(clusters, node.clusterId)}
+						<span class="cluster-cell" title={name}>{name}</span>
 					{:else if col.id === 'status'}
 						<StatusBadge meta={nodeStatus(node)} variant="plain" />
 					{:else if col.id === 'cpu'}
@@ -576,7 +621,7 @@
 	</Swap>
 </SectionCard>
 
-<NodePoolsPanel />
+<NodePoolsPanel {clusters} cluster={clusterFilter} />
 
 <Sheet bind:open={sheetOpen} title={sheetName} size="lg" onclose={closeDetail}>
 	<Swap key={selectedNode ? 'detail' : 'loading'}>
@@ -593,7 +638,10 @@
 				<Stack gap="sm">
 					<div class="state-row">
 						<StatusBadge meta={nodeStatus(node)} />
-						<span class="state-pods">{plural(node.usage.pods, 'pod')}</span>
+						<span class="state-pods"
+							>{plural(node.usage.pods, 'pod')}{#if multiCluster && node.clusterId}
+								· {clusterName(clusters, node.clusterId)}{/if}</span
+						>
 						<Button size="sm" loading={togglingSchedulable} onclick={() => toggleSchedulable(node)}>
 							{node.schedulable ? 'Cordon' : 'Uncordon'}
 						</Button>
@@ -811,6 +859,15 @@
 <style>
 	.inset {
 		padding: 0 var(--space-4) var(--space-4);
+	}
+	.cluster-cell {
+		display: block;
+		min-width: 0;
+		overflow-x: clip;
+		color: var(--text-muted);
+		font-size: var(--text-callout);
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.meter {
 		display: flex;
