@@ -1,6 +1,14 @@
 <script lang="ts">
 	import { apiFetch } from '$lib/stores';
-	import { ActionRow, Button, SecretString, SegmentedControl, Swap } from '$lib/components/ui';
+	import {
+		ActionRow,
+		Button,
+		Field,
+		SecretString,
+		SegmentedControl,
+		Swap
+	} from '$lib/components/ui';
+	import Snippet from '$lib/components/ui/Snippet.svelte';
 	import PublicAddressLine from '$lib/components/deployment/network/PublicAddressLine.svelte';
 	import { formatConnection, parsePublicAddress, type ConnectionFormat } from './connection';
 	import type { DatabaseDetail } from './types';
@@ -65,11 +73,16 @@
 
 	const masked = $derived(formatConnection(format, target, MASK));
 
-	async function resolve() {
+	async function fetchPassword(): Promise<string | null> {
 		const res = await apiFetch(`/apiv1/databases/${database.id}/connection`);
 		if (!res.ok) return null;
 		const data = await res.json().catch(() => null);
-		return data?.password ? formatConnection(format, target, data.password) : null;
+		return data?.password || null;
+	}
+
+	async function resolve() {
+		const password = await fetchPassword();
+		return password ? formatConnection(format, target, password) : null;
 	}
 </script>
 
@@ -135,6 +148,16 @@
 					/>
 				{/if}
 				<SecretString {masked} {resolve} label="Connection string" />
+				{#if database.dbUser}
+					<div class="credentials">
+						<Field label="Username">
+							<Snippet prompt="" command={database.dbUser} label="Copy username" />
+						</Field>
+						<Field label="Password">
+							<SecretString masked={MASK} resolve={fetchPassword} label="Password" />
+						</Field>
+					</div>
+				{/if}
 				{#if network === 'public'}
 					<p class="where">
 						Anyone with the password can connect. <a href={settingsHref} onclick={onnavigate}
@@ -159,6 +182,15 @@
 		flex-direction: column;
 		gap: 0.75rem;
 		min-width: 0;
+	}
+	.credentials {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+		gap: 0.75rem;
+		min-width: 0;
+	}
+	.credentials :global(.snip) {
+		height: 2.5rem;
 	}
 	.where {
 		font-size: var(--text-footnote);
