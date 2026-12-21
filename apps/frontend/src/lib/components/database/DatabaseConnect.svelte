@@ -189,6 +189,9 @@
 		gap: 0.75rem;
 		min-width: 0;
 	}
+	.credentials :global(.snip) {
+		height: 2.5rem;
+	}
 	.where {
 		font-size: var(--text-footnote);
 		line-height: var(--lh-footnote);
