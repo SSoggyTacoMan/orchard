@@ -1,6 +1,14 @@
 <script lang="ts">
 	import { apiFetch } from '$lib/stores';
-	import { ActionRow, Button, SecretString, SegmentedControl, Swap } from '$lib/components/ui';
+	import {
+		ActionRow,
+		Button,
+		Field,
+		SecretString,
+		SegmentedControl,
+		Snippet,
+		Swap
+	} from '$lib/components/ui';
 	import PublicAddressLine from '$lib/components/deployment/network/PublicAddressLine.svelte';
 	import { formatConnection, parsePublicAddress, type ConnectionFormat } from './connection';
 	import type { DatabaseDetail } from './types';
@@ -65,11 +73,16 @@
 
 	const masked = $derived(formatConnection(format, target, MASK));
 
-	async function resolve() {
+	async function fetchPassword(): Promise<string | null> {
 		const res = await apiFetch(`/apiv1/databases/${database.id}/connection`);
 		if (!res.ok) return null;
 		const data = await res.json().catch(() => null);
-		return data?.password ? formatConnection(format, target, data.password) : null;
+		return data?.password || null;
+	}
+
+	async function resolve() {
+		const password = await fetchPassword();
+		return password ? formatConnection(format, target, password) : null;
 	}
 </script>
 
@@ -157,6 +170,12 @@
 	.details {
 		display: flex;
 		flex-direction: column;
+		gap: 0.75rem;
+		min-width: 0;
+	}
+	.credentials {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
 		gap: 0.75rem;
 		min-width: 0;
 	}
