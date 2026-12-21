@@ -6,9 +6,9 @@
 		Field,
 		SecretString,
 		SegmentedControl,
-		Snippet,
 		Swap
 	} from '$lib/components/ui';
+	import Snippet from '$lib/components/ui/Snippet.svelte';
 	import PublicAddressLine from '$lib/components/deployment/network/PublicAddressLine.svelte';
 	import { formatConnection, parsePublicAddress, type ConnectionFormat } from './connection';
 	import type { DatabaseDetail } from './types';
@@ -148,6 +148,16 @@
 					/>
 				{/if}
 				<SecretString {masked} {resolve} label="Connection string" />
+				{#if database.dbUser}
+					<div class="credentials">
+						<Field label="Username">
+							<Snippet prompt="" command={database.dbUser} label="Copy username" />
+						</Field>
+						<Field label="Password">
+							<SecretString masked={MASK} resolve={fetchPassword} label="Password" />
+						</Field>
+					</div>
+				{/if}
 				{#if network === 'public'}
 					<p class="where">
 						Anyone with the password can connect. <a href={settingsHref} onclick={onnavigate}
